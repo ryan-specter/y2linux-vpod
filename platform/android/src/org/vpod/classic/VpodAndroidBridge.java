@@ -333,15 +333,28 @@ public final class VpodAndroidBridge {
      * source does not hide the others. Throws only when all sources fail.
      */
     public static List<CatalogItem> fetchCatalog(File drive) throws Exception {
+        return fetchCatalog(drive, false);
+    }
+
+    /**
+     * Fetch the catalog. {@code homebrewGamesOnly} is the store vPod Play
+     * list (docs/BUNDLING.md): RepriseOS homebrew games only, no click-wheel
+     * archive rows and no extensions; click-wheel games come from a file.
+     */
+    public static List<CatalogItem> fetchCatalog(File drive, boolean homebrewGamesOnly) throws Exception {
         List<CatalogItem> out = new ArrayList<>();
         Exception first = null;
-        try {
-            out.addAll(fetchExtensions(drive));
-        } catch (Exception e) {
-            first = e;
+        if (!homebrewGamesOnly) {
+            try {
+                out.addAll(fetchExtensions(drive));
+            } catch (Exception e) {
+                first = e;
+            }
         }
-        out.addAll(fetchHomebrew(drive));
-        out.addAll(fetchClickwheel(drive));
+        for (CatalogItem it : fetchHomebrew(drive)) {
+            if (!homebrewGamesOnly || KIND_GAME.equals(it.kind)) out.add(it);
+        }
+        if (!homebrewGamesOnly) out.addAll(fetchClickwheel(drive));
         if (out.isEmpty() && first != null) throw first;
         if (out.isEmpty()) throw new IOException("The catalog is empty. Check the network connection.");
         computeStates(drive, out);

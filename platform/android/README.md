@@ -197,7 +197,12 @@ On Android 11 and later the app asks once for all-files access to use
   dead-zone (`5dp`) and path-length tap guard so small keyboard thumb circles
   scroll smoothly without phantom taps, paired with a low-alpha thin hairline
   cue anchored beside the point where the touch began. The cue also shows for
-  gestures off the drawn wheel in portrait.
+  gestures off the drawn wheel in portrait, and those free scrolls carry the
+  same remembered wheel as the square-screen mode: a lift holds the placement
+  for a 1500 ms reposition window (ghost dot on the cue marks what the next
+  placement lands relative to, staged fades past it), a re-place inside the
+  window lands where the finger sits on the remembered wheel, and past the
+  window the next placement starts fresh at its own angle.
 - **Legacy 240p (`minDim <= 240`):** unscaled 1:1 320x240 panel, zero chrome,
   full-screen wheel.
 - **Hardware keyboards:** `W/A/S/D`, arrows, Enter, Space, Backspace/Escape,

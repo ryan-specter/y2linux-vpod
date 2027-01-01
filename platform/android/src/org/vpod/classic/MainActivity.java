@@ -140,6 +140,7 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     private static final String PREF_REPRISEOS = "repriseos";
     /** True when this APK carries the store-flavour marker (no RepriseOS toggle). */
     private boolean storeFlavour;
+    private boolean playFlavour;
     /** The runner and its drive belong to the process, so they are set up once. */
     private static boolean runnerStarted;
     /** Only RepriseOS writes its settings on sleep and wakes again afterwards. */
@@ -649,6 +650,7 @@ public class MainActivity extends Activity implements VpodView.EventListener {
             // Only this method writes these copies, so the bundle always wins.
             List<String> bundled = java.util.Arrays.asList(getAssets().list(""));
             storeFlavour = VpodSystems.storeFlavour(bundled);
+            playFlavour = VpodSystems.playFlavour(bundled);
             List<String> bodies = new java.util.ArrayList<>(java.util.Arrays.asList(VpodSystems.FILES));
             bodies.add(VpodSystems.STOCK_FILE);   // the RepriseOS toggle's stock body
             for (String name : bodies) {
@@ -864,6 +866,8 @@ public class MainActivity extends Activity implements VpodView.EventListener {
 
         for (int i = 0; i < VpodSystems.FILES.length; i++) {
             final String file = VpodSystems.FILES[i];
+            // vPod Play offers RepriseOS only: no Rockbox or forks.
+            if (playFlavour && !VpodSystems.REPRISE_FILE.equals(file)) continue;
             final String label = VpodSystems.labelFor(file, storeFlavour);
             boolean present = (findData(file) != null)
                     || (storeFlavour ? "rockbox.bin".equals(file) : i < 2);
@@ -880,7 +884,7 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         // The RepriseOS toggle decides what iPod Classic boots. Store builds
         // never offer it; elsewhere the stock body must be present for the
         // off state to boot anything.
-        if (!storeFlavour && VpodSystems.DEFAULT_FILE.equals(curSys) && findData(VpodSystems.STOCK_FILE) != null) {
+        if (!storeFlavour && !playFlavour && VpodSystems.DEFAULT_FILE.equals(curSys) && findData(VpodSystems.STOCK_FILE) != null) {
             items.add("RepriseOS: " + (repriseos ? "ON -> OFF" : "OFF -> ON"));
             actions.add(() -> {
                 prefs.edit().putBoolean(PREF_REPRISEOS, !repriseos).commit();
@@ -907,7 +911,7 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         items.add("Install Game Zip…");
         actions.add(this::pickLocalGameFile);
 
-        if (storeFlavour) {
+        if (VpodSystems.storeImportRequired(storeFlavour, playFlavour)) {
             items.add(findData("reprise.bin") != null
                     ? "Replace RepriseOS Firmware (reprise.bin)…"
                     : "Import RepriseOS Firmware (reprise.bin)…");
@@ -926,14 +930,18 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         items.add("Restart vPod");
         actions.add(this::restart);
 
-        // The shared Get More contract: the RepriseOS guest is selected and
-        // a store flavour never offers the catalog.
-        if (!storeFlavour && VpodSystems.DEFAULT_FILE.equals(curSys) && repriseos
+        // The shared Get More contract: the RepriseOS guest is selected. Plain
+        // store builds never offer the catalog; vPod Play store offers the
+        // RepriseOS homebrew games (store-play) and Install from File for
+        // click-wheel games; full builds offer everything.
+        if ((!storeFlavour || playFlavour) && VpodSystems.DEFAULT_FILE.equals(curSys) && repriseos
                 && findData(VpodSystems.DEFAULT_FILE) != null) {
             items.add("Get More…");
             actions.add(this::showGetMoreCatalog);
-            items.add("Update RepriseOS & Extensions…");
-            actions.add(this::updateRepriseAndExtensions);
+            if (!storeFlavour) {
+                items.add("Update RepriseOS & Extensions…");
+                actions.add(this::updateRepriseAndExtensions);
+            }
         }
 
         new AlertDialog.Builder(this)
@@ -1026,35 +1034,64 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         }, "vpod-fresh").start();
     }
 
-    /** Get More: click-wheel games, homebrew games and apps, and extensions. */
+    /** Get More: ONE combined games list (RepriseOS homebrew + click-wheel
+     * archive), then apps and extensions. Store Play lists RepriseOS homebrew
+     * games only; Install from File… is always reachable, and is the offered
+     * path when the catalog cannot be reached. */
     private void showGetMoreCatalog() {
         Toast.makeText(this, "Loading the Get More catalog…", Toast.LENGTH_SHORT).show();
+        final boolean homebrewOnly = storeFlavour && playFlavour;
         new Thread(() -> {
             try {
-                final List<VpodAndroidBridge.CatalogItem> items = VpodAndroidBridge.fetchCatalog(driveFolder);
+                final List<VpodAndroidBridge.CatalogItem> items =
+                        VpodAndroidBridge.fetchCatalog(driveFolder, homebrewOnly);
                 runOnUiThread(() -> showGetMoreKinds(items));
             } catch (Exception e) {
                 runOnUiThread(() -> new AlertDialog.Builder(this)
                         .setTitle("Get More")
-                        .setMessage("Could not load catalog: " + e.getMessage())
-                        .setPositiveButton("OK", null)
+                        .setMessage("The catalog could not be reached (" + e.getMessage()
+                                + "). You can still install a game from a file.")
+                        .setPositiveButton("Install from File…", (d, w) -> pickLocalGameFile())
+                        .setNegativeButton("Close", null)
                         .show());
             }
         }, "vpod-catalog").start();
     }
 
-    /** First Get More page: the four catalog groups, like the Mac submenus. */
+    /** The items of one Get More group: Games is the combined list of
+     * RepriseOS homebrew games and click-wheel archive games. */
+    private static List<VpodAndroidBridge.CatalogItem> groupItems(
+            List<VpodAndroidBridge.CatalogItem> all, String kind) {
+        List<VpodAndroidBridge.CatalogItem> out = new ArrayList<>();
+        for (VpodAndroidBridge.CatalogItem it : all) {
+            if (VpodAndroidBridge.KIND_GAME.equals(kind)) {
+                if (VpodAndroidBridge.KIND_GAME.equals(it.kind)
+                        || VpodAndroidBridge.KIND_CLICKWHEEL.equals(it.kind)) out.add(it);
+            } else if (it.kind.equals(kind)) {
+                out.add(it);
+            }
+        }
+        if (VpodAndroidBridge.KIND_GAME.equals(kind)) {
+            java.util.Collections.sort(out, (a, b) -> {
+                String an = a.name == null ? "" : a.name;
+                String bn = b.name == null ? "" : b.name;
+                return an.compareToIgnoreCase(bn);
+            });
+        }
+        return out;
+    }
+
+    /** First Get More page: Games (combined), Apps, Extensions. */
     private void showGetMoreKinds(final List<VpodAndroidBridge.CatalogItem> all) {
         final String[] kinds = {
-                VpodAndroidBridge.KIND_CLICKWHEEL, VpodAndroidBridge.KIND_GAME,
-                VpodAndroidBridge.KIND_APP, VpodAndroidBridge.KIND_EXTENSION};
-        final String[] titles = {"Click-wheel Games", "Games", "Apps", "Extensions"};
+                VpodAndroidBridge.KIND_GAME, VpodAndroidBridge.KIND_APP,
+                VpodAndroidBridge.KIND_EXTENSION};
+        final String[] titles = {"Games", "Apps", "Extensions"};
         final List<String> labels = new ArrayList<>();
         final List<String> shownKinds = new ArrayList<>();
         final List<String> shownTitles = new ArrayList<>();
         for (int k = 0; k < kinds.length; k++) {
-            int n = 0;
-            for (VpodAndroidBridge.CatalogItem it : all) if (it.kind.equals(kinds[k])) n++;
+            int n = groupItems(all, kinds[k]).size();
             // The Games group always opens: it carries Install from File…,
             // which must stay reachable when a catalog source did not load.
             if (n == 0 && !VpodAndroidBridge.KIND_GAME.equals(kinds[k])) continue;
@@ -1071,11 +1108,11 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     }
 
     /** Items of one Get More group, with state: installed or restart needed.
-     * The Games group also offers Install from File… (unencrypted zip/.ipg). */
+     * The Games group is the combined list and also offers Install from File…
+     * (unencrypted zip/.ipg). */
     private void showGetMoreKind(final List<VpodAndroidBridge.CatalogItem> all,
                                  final String kind, final String title) {
-        final List<VpodAndroidBridge.CatalogItem> items = new ArrayList<>();
-        for (VpodAndroidBridge.CatalogItem it : all) if (it.kind.equals(kind)) items.add(it);
+        final List<VpodAndroidBridge.CatalogItem> items = groupItems(all, kind);
         final boolean games = VpodAndroidBridge.KIND_GAME.equals(kind);
         final String[] labels = new String[items.size() + (games ? 1 : 0)];
         for (int i = 0; i < items.size(); i++) {
@@ -1341,12 +1378,15 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         TextView add = playPill("Add More", true);
         add.setOnClickListener(v -> showPlayAddMore());
         header.addView(add);
-        TextView close = playPill("Back to iPod", false);
-        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        closeLp.leftMargin = dp(8);
-        close.setOnClickListener(v -> closePlayHome());
-        header.addView(close, closeLp);
+        if (!playFlavour) {
+            // A Play-flavour build is games only: no iPod GUI behind the shelf.
+            TextView close = playPill("Back to iPod", false);
+            LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            closeLp.leftMargin = dp(8);
+            close.setOnClickListener(v -> closePlayHome());
+            header.addView(close, closeLp);
+        }
         column.addView(header);
 
         TextView sub = new TextView(this);
@@ -1379,7 +1419,7 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         column.addView(scroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        TextView local = playPill("Install Game Zip…", false);
+        TextView local = playPill("Install from File…", false);
         LinearLayout.LayoutParams localLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         localLp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -1530,39 +1570,34 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         if (menuControl != null) menuControl.setVisibility(View.VISIBLE);
     }
 
-    /** vPod Play's Add More: the combined RepriseOS + click-wheel games list. */
+    /** vPod Play's Add More: ONE combined RepriseOS homebrew + click-wheel
+     * games list. Store Play lists RepriseOS homebrew games only; plain store
+     * builds keep online catalogs off and offer Install from File… only. */
     private void showPlayAddMore() {
         if (driveFolder == null) return;
-        if (storeFlavour) {
+        if (storeFlavour && !playFlavour) {
             new AlertDialog.Builder(this)
                     .setTitle("Add More Games")
-                    .setMessage("Store builds install games from a local zip file. Online catalogs are off.")
-                    .setPositiveButton("Install Game Zip…", (d, w) -> pickPlayLocalGameFile())
+                    .setMessage("Store builds install games from a local file. Online catalogs are off.")
+                    .setPositiveButton("Install from File…", (d, w) -> pickPlayLocalGameFile())
                     .setNegativeButton("Close", null)
                     .show();
             return;
         }
         Toast.makeText(this, "Loading the games catalog…", Toast.LENGTH_SHORT).show();
+        final boolean homebrewOnly = storeFlavour && playFlavour;
         new Thread(() -> {
             try {
                 final List<VpodAndroidBridge.CatalogItem> all =
-                        VpodAndroidBridge.fetchCatalog(driveFolder);
-                final List<VpodAndroidBridge.CatalogItem> games = new ArrayList<>();
-                for (VpodAndroidBridge.CatalogItem it : all) {
-                    if (VpodAndroidBridge.KIND_CLICKWHEEL.equals(it.kind)
-                            || VpodAndroidBridge.KIND_GAME.equals(it.kind)) games.add(it);
-                }
-                java.util.Collections.sort(games, (a, b) -> {
-                    String an = a.name == null ? "" : a.name;
-                    String bn = b.name == null ? "" : b.name;
-                    return an.compareToIgnoreCase(bn);
-                });
+                        VpodAndroidBridge.fetchCatalog(driveFolder, homebrewOnly);
+                final List<VpodAndroidBridge.CatalogItem> games = groupItems(all, VpodAndroidBridge.KIND_GAME);
                 runOnUiThread(() -> showPlayAddMoreList(all, games));
             } catch (Exception e) {
                 runOnUiThread(() -> new AlertDialog.Builder(this)
                         .setTitle("Add More Games")
-                        .setMessage("Could not load the game catalog: " + e.getMessage())
-                        .setPositiveButton("Install Game Zip…", (d, w) -> pickPlayLocalGameFile())
+                        .setMessage("The catalog could not be reached (" + e.getMessage()
+                                + "). You can still install a game from a file.")
+                        .setPositiveButton("Install from File…", (d, w) -> pickPlayLocalGameFile())
                         .setNegativeButton("Close", null)
                         .show());
             }
@@ -1580,7 +1615,7 @@ public class MainActivity extends Activity implements VpodView.EventListener {
             String meta = it.author != null && !it.author.isEmpty() ? " · " + it.author : "";
             labels[i] = it.name + (it.version.isEmpty() ? "" : " " + it.version) + meta + state;
         }
-        labels[games.size()] = "Install Game Zip…";
+        labels[games.size()] = "Install from File…";
         new AlertDialog.Builder(this)
                 .setTitle("Add More Games")
                 .setItems(labels, (d, which) -> {
@@ -2126,17 +2161,20 @@ public class MainActivity extends Activity implements VpodView.EventListener {
 
     private void startRunner() {
         migrateSystemChoice();
-        String chosen = prefs.getString(PREF_SYSTEM, VpodSystems.defaultFile(storeFlavour));
-        // Store builds boot Rockbox; the RepriseOS row exists only after the
-        // user imported their own reprise.bin (docs/BUNDLING.md).
-        if (storeFlavour && (chosen == null || !findDataAvailable(chosen))) {
+        String chosen = prefs.getString(PREF_SYSTEM, VpodSystems.defaultFile(storeFlavour, playFlavour));
+        // Plain store builds boot Rockbox; the RepriseOS row exists only after
+        // the user imported their own reprise.bin. vPod Play (store included)
+        // boots the bundled RepriseOS payload and offers nothing else.
+        if (VpodSystems.storeImportRequired(storeFlavour, playFlavour)
+                && (chosen == null || !findDataAvailable(chosen))) {
             chosen = VpodSystems.STORE_DEFAULT_FILE;
         }
+        if (playFlavour) chosen = VpodSystems.REPRISE_FILE;
         final boolean repriseos = prefs.getBoolean(PREF_REPRISEOS, true);
         final String mode = prefs.getString(PREF_MODE, "performance");
         final String bodyName = VpodSystems.bodyFile(chosen, repriseos);
         File body = findData(bodyName);
-        if (body == null) body = findData(VpodSystems.defaultFile(storeFlavour));
+        if (body == null) body = findData(VpodSystems.defaultFile(storeFlavour, playFlavour));
         if (driveFolder == null) driveFolder = resolveDriveFolder();
         systemLabel = VpodSystems.labelFor(chosen, storeFlavour);
         view.setSystemLabel(systemLabel);
@@ -2187,6 +2225,7 @@ public class MainActivity extends Activity implements VpodView.EventListener {
             }
             view.startReader(tmpPath + File.separator + "frames.fifo");
             startAudioReader(tmpPath + File.separator + "audio.fifo");
+            if (playFlavour) runOnUiThread(() -> showPlayHome());
         }, "vpod-start");
         t.start();
     }

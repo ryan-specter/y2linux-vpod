@@ -15,6 +15,9 @@ root=$(cd "$here/../.." && pwd)
 out="$here/.build"
 version_name=0.10.0
 version_code=1000
+# vPod Play flavour (VPOD_PLAY=1): games-only app, RepriseOS default, Play
+# store variant = store-play (homebrew catalog on, click-wheel from file only).
+play=${VPOD_PLAY:-0}
 
 die() { echo "vpod-android: $*" >&2; exit 1; }
 
@@ -202,6 +205,7 @@ if [ "${VPOD_STORE_BUILD:-0}" = "0" ]; then
     cp "$out/assets/classic-rsrc.img" "$out/pkg/assets/classic-rsrc.img"
     cp "$out/assets/Preferences.seed" "$out/assets/retired-extensions.txt" "$out/pkg/assets/"
     cp -R "$out/assets/extensions/." "$out/pkg/assets/extensions/"
+    [ "$play" = "1" ] && : > "$out/pkg/assets/play.flavour"
 else
     # Store flavour marker: the app reads this to hide the RepriseOS toggle
     # and any bundled-firmware behaviour in store builds (VPOD_STORE_BUILD=1).
@@ -211,6 +215,7 @@ else
     # imports their own reprise.bin.
     mkdir -p "$out/pkg/assets/extensions"
     : > "$out/pkg/assets/store.flavour"
+    [ "$play" = "1" ] && : > "$out/pkg/assets/play.flavour"
     cp "$out/assets/reprise.bin" "$out/pkg/assets/reprise.bin"
     cp "$out/assets/osos.bin" "$out/pkg/assets/osos.bin"
     cp "$out/assets/classic-rsrc.img" "$out/pkg/assets/classic-rsrc.img"
@@ -225,6 +230,14 @@ else
         cp "$out/assets/$f" "$out/pkg/assets/$f"
     done
     [ -f "$root/tools/store-copy.json" ] && cp "$root/tools/store-copy.json" "$out/pkg/assets/store-copy.json"
+    # RepriseOS homebrew catalog (store-play lists homebrew games in-app);
+    # store variants present Doom as Freedoom, as the preinstalled set does.
+    if [ -f "$root/firmware/poc/games/homebrew.json" ]; then
+        cp "$root/firmware/poc/games/homebrew.json" "$out/pkg/assets/homebrew.json"
+        if [ -x "$root/tools/games-preinstall" ]; then
+            "$root/tools/games-preinstall" --variant store --catalog-json "$out/pkg/assets/homebrew.json" >/dev/null || true
+        fi
+    fi
 fi
 if [ -d "$out/assets/games-reprise" ]; then
     mkdir -p "$out/pkg/assets/games-reprise"
@@ -248,7 +261,9 @@ apk="$out/vpod-$version_name.apk"
 cp "$apk" "$out/vpod-preview.apk"
 "$BT/apksigner" verify --verbose "$apk" | head -4
 if [ "${VPOD_STORE_BUILD:-0}" = "1" ] && [ -f "$root/tools/check-bundle.py" ]; then
-    python3 "$root/tools/check-bundle.py" --target android --variant play --path "$apk" ||
+    bundle_flavour=vpod
+    [ "$play" = "1" ] && bundle_flavour=vpod-play
+    python3 "$root/tools/check-bundle.py" --target android --variant play --flavour "$bundle_flavour" --path "$apk" ||
         die "bundle does not match docs/BUNDLING.md (play)"
 fi
 echo "vpod-android: built $apk and $out/vpod-preview.apk (arm64-v8a + armeabi-v7a)"

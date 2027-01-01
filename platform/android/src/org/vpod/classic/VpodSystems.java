@@ -60,14 +60,35 @@ public final class VpodSystems {
     /** The body a store build boots by default (docs/BUNDLING.md). */
     public static final String STORE_DEFAULT_FILE = "rockbox.bin";
 
+    /** The marker asset build.sh packs into vPod Play APKs (VPOD_PLAY=1). */
+    public static final String PLAY_FLAVOUR_MARKER = "play.flavour";
+
     /** True when the APK's bundled asset list says store flavour. */
     public static boolean storeFlavour(java.util.List<String> bundledAssets) {
         return bundledAssets != null && bundledAssets.contains(STORE_FLAVOUR_MARKER);
     }
 
-    /** The guest a build starts on: Rockbox in a store build, else RepriseOS. */
+    /** True when the APK's bundled asset list says vPod Play flavour. */
+    public static boolean playFlavour(java.util.List<String> bundledAssets) {
+        return bundledAssets != null && bundledAssets.contains(PLAY_FLAVOUR_MARKER);
+    }
+
+    /** The guest a build starts on: Rockbox in a plain store build, RepriseOS
+     * everywhere else (self-installed and vPod Play, store Play included). */
     public static String defaultFile(boolean store) {
-        return store ? STORE_DEFAULT_FILE : REPRISE_FILE;
+        return defaultFile(store, false);
+    }
+
+    /** The guest a build starts on, with the vPod Play flavour: Play store
+     * boots the bundled RepriseOS payload (docs/BUNDLING.md store-play). */
+    public static String defaultFile(boolean store, boolean play) {
+        return (play || !store) ? REPRISE_FILE : STORE_DEFAULT_FILE;
+    }
+
+    /** True when a store build must wait for the user's own reprise.bin: plain
+     * store yes; vPod Play store boots the bundled RepriseOS payload. */
+    public static boolean storeImportRequired(boolean store, boolean play) {
+        return store && !play;
     }
 
     /** The user-facing row label: a store build calls the Classic guest
