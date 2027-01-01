@@ -8,6 +8,25 @@ instead of as a built-in part of Iridium Linux. It uses the same shared
 
 - `vpod.application.json` - shared draft manifest (`schema: org.y2reborn.app/v0`,
   id `org.vpod.classic`) linking both SDK variants.
+- `vpod-y2reborn-panel.c` (+ `y2reborn-font.h`) - **the Reborn front end**: a
+  480x360 panel UI compiled into the package (`cc -O2 -o vpod-y2reborn-panel
+  vpod-y2reborn-panel.c`), with the app-tile art in `vpod-app-tile.png`. It
+  owns the launch splash, storage onboarding, the Play shelf, Get More,
+  Gaming Extras, updates, System and the progress screen, and presents the
+  guest's own 320x240 frames inside the panel.
+- `vpod-y2reborn-input` - the SDK input bridge: maps the wheel/button/keyboard
+  events to the shared key bytes (`docs/PLATFORMS.md`), including absolute
+  ring touches (`@xx`, 0..119), lift (`&`), hold (`L`/`U`/`H`) and the
+  Quick Menu (`menu+play_pause`, `menu+select`) and upscale
+  (`left+right+play_pause`) chords.
+- `vpod-y2reborn-install-ctl` - the Get More / Play bridge: combined catalog
+  (click-wheel + RepriseOS homebrew + extensions), states, staged installs
+  with numeric `PROGRESS` lines, update rows / update-all, catalog refresh,
+  Install from File (.zip/.ipg), Play shelf metadata (`--play-list`) and
+  removal, applied straight into the folder drive.
+- `excluded-extensions.txt` - the Reborn host's exclusion list
+  (`extension-manager`, `voice-memos`); Y2 hardware extensions stay available.
+- `parity-status.json` - this host's rows for the 27 contract capabilities.
 - `iridium.app.json` - **Iridium SDK** launch manifest (host adapter with
   optional FM radio, microSD root or folder-backed `VDISK`, and raw-gadget USB passthrough).
 - `reprise.app.json` - **RepriseOS SDK** launch manifest (adds RepriseOS
@@ -33,6 +52,45 @@ instead of as a built-in part of Iridium Linux. It uses the same shared
   (`--drive-location`), `folder`, `--import-media`, `--onboard` (save, replay,
   keep-vs-fresh start), and `VPOD_DISK` image modes, plus the
   without-Iridium-services run.
+
+## The Reborn front end (480x360 panel)
+
+The package does not borrow a desktop window or the Iridium shell. Its own
+surface is the Reborn panel:
+
+- **Launch splash** - the vPod / REBORN wordmark on the night-teal panel.
+- **Storage onboarding** - three cards (whole microSD card, recommended; a
+  folder on the card; vPod's own folder) driven by the wheel; Select saves
+  `$STATE_DIR/storage.choice` in the launcher's own format.
+- **Play shelf** - installed games with monogram art tiles, name, publisher
+  and version; wheel moves, Select stages the launch request, Left opens
+  Gaming Extras, Right opens Get More, Menu opens System.
+- **Get More** - the combined catalog with kind badges, version/size and
+  installed/update/staged badges; Select stages and applies through
+  `vpod-y2reborn-install-ctl`; Right refreshes the catalog on the Updates
+  screen; the final row installs a .zip or .ipg dropped in the drive's
+  `Downloads` folder.
+- **Gaming Extras** - the persisted toggle (default ON in Play, OFF in regular
+  vPod), Pause, Quick Save/Load slot 1 and Rewind 5 s; commands go to
+  `$RUNNER_TMP/gx.cmd` (atomic rename) and state is read from `gx.state`.
+- **Updates** - catalog refresh summary, update-available rows and one-action
+  update-all + apply.
+- **System** - Performance/Accurate mode (persisted to `$STATE_DIR/mode`),
+  storage path, USB passthrough and FM capability sentences, battery.
+- **Progress** - a numeric bar with note and error text for downloads,
+  applies and updates, never a silent stall.
+- **Guest** - the runner's IPF1 320x240 frame, unmodified, 1:1 centred on the
+  480x360 panel (the guest owns the screen); in Play the guest is painted
+  only while `IPE1 GAME_LIFE=1` and the panel returns to the shelf when the
+  guest leaves the game or the runner exits.
+
+Navigation uses the same shared key bytes the guest sees (`q`/`e`, `\n`,
+`M`, `B`, `F`), so `vpod-y2reborn-input` drives the panel too. `vpod-y2reborn-launch
+--ui` starts the panel around the guest with the drive, state, bridge, runner
+invocation and frames fifo wired up; `--play` (with or without `--game ID`)
+seeds Play defaults (USB debug records, launch request, Gaming Extras ON).
+`--gaming-extras on|off` persists the switch. No touch UI exists on the Y2
+(the manifests advertise no touch input).
 
 ## Storage location and non-destructive host files
 
@@ -148,8 +206,25 @@ same behavior. `VPOD_EMU_MODE=accurate` enables stricter per-slice fidelity.
 
 ## Verification
 
-Run `sh platform/y2reborn-sdk/test-y2reborn-sdk.sh` on any POSIX host with
-`python3`.
+On any POSIX host with `python3` and `cc`:
+
+- `sh platform/y2reborn-sdk/test-y2reborn-sdk.sh` - manifests, USB hook,
+  launcher argv/env, storage, Play seeding, Gaming Extras switch, persisted
+  mode, `--ui`, and the three suites below.
+- `sh platform/y2reborn-sdk/test-y2reborn-wheel.sh` - every
+  `docs/PLATFORMS.md` key byte, the `CLASSIC-WHEEL` ring zones (`@xx`),
+  lift, chords, keyboard and `--stdin`/`--out`.
+- `sh platform/y2reborn-sdk/test-y2reborn-play.sh` - Get More catalog and
+  states, staged install with progress, apply into a folder drive, Play
+  shelf metadata, update rows and update-all, Install from File, removal.
+- `sh platform/y2reborn-sdk/test-y2reborn-panel.sh` - compiles the panel,
+  renders all nine 480x360 screens, and drives onboarding, Play launch,
+  Get More, Gaming Extras, updates, System, guest-frame gating and exit to
+  menu with key bytes and a synthetic IPF1/IPE1 stream.
+
+Evidence renders and logs for this wave: `renders/VPOD-109/` under the
+Captain's artifacts. `parity-status.json` records every contract capability
+for this host (implemented / partial / excluded-by-hardware with reasons).
 
 - **Built, not verified:** host self-test (`test-y2reborn-sdk.sh`) validates all
   three JSON manifests (including drive scope, non-destructive, and drag-drop

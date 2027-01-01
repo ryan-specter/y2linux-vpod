@@ -17,7 +17,15 @@
 #   vpod-y2reborn-launch [--sdk iridium|reprise] [--mode performance|accurate]
 #                        [--drive-scope sd-root|sd-folder|folder]
 #                        [--drive-location PATH] [--onboard] [--import-media]
-#                        [--print-env] [--] [runner args...]
+#                        [--play] [--game ID] [--ui]
+#                        [--gaming-extras on|off] [--print-env]
+#                        [--] [runner args...]
+#
+# Play mode (vPod Play): --play keeps RepriseOS USB debug on (seeds the two
+# usb-debug setting records), defaults Gaming Extras ON, and --game ID stages
+# the play-launcher request so the guest boots straight into the game with no
+# GUI navigation. `--gaming-extras on|off` persists the Gaming Extras switch
+# (default OFF in regular vPod, ON in Play) and exits.
 set -eu
 
 sdk=iridium
@@ -25,8 +33,13 @@ mode=${VPOD_EMU_MODE:-performance}
 import_media=${VPOD_IMPORT_ON_LAUNCH:-0}
 print_env=0
 onboard=${VPOD_ONBOARDING:-0}
+play_mode=${VPOD_PLAY:-0}
+ui_mode=${VPOD_UI:-0}
+game_id=""
+gx_set=""
 arg_scope=""
 arg_loc=""
+arg_mode=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -35,7 +48,7 @@ while [ $# -gt 0 ]; do
         sdk=$1 ;;
     --mode)
         shift; [ $# -gt 0 ] || { echo "missing --mode value" >&2; exit 2; }
-        mode=$1 ;;
+        arg_mode=$1 ;;
     --drive-scope)
         shift; [ $# -gt 0 ] || { echo "missing --drive-scope value" >&2; exit 2; }
         arg_scope=$1 ;;
@@ -46,6 +59,17 @@ while [ $# -gt 0 ]; do
         onboard=1 ;;
     --import-media)
         import_media=1 ;;
+    --play)
+        play_mode=1 ;;
+    --game)
+        shift; [ $# -gt 0 ] || { echo "missing --game value" >&2; exit 2; }
+        game_id=$1
+        play_mode=1 ;;
+    --gaming-extras)
+        shift; [ $# -gt 0 ] || { echo "missing --gaming-extras value" >&2; exit 2; }
+        gx_set=$1 ;;
+    --ui)
+        ui_mode=1 ;;
     --print-env)
         print_env=1 ;;
     --)
@@ -72,6 +96,35 @@ if [ -f "$CHOICE_FILE" ] && [ -r "$CHOICE_FILE" ]; then
 fi
 drive_scope=${arg_scope:-${VPOD_DRIVE_SCOPE:-sd-root}}
 drive_location=${arg_loc:-${VPOD_DRIVE_LOCATION:-}}
+
+# Persisted mode (the panel's System screen writes $STATE_DIR/mode).
+if [ -z "$arg_mode" ] && [ -z "${VPOD_EMU_MODE:-}" ] && [ -f "$STATE_DIR/mode" ]; then
+    m=$(head -n 1 "$STATE_DIR/mode" 2>/dev/null || :)
+    case "$m" in performance|accurate) mode=$m ;; esac
+fi
+[ -n "$arg_mode" ] && mode=$arg_mode
+
+if [ -n "$gx_set" ]; then
+    case "$gx_set" in
+    on|off) ;;
+    *) echo "invalid --gaming-extras: $gx_set (expected on|off)" >&2; exit 2 ;;
+    esac
+    mkdir -p "$STATE_DIR"
+    printf '%s\n' "$gx_set" > "$STATE_DIR/gaming-extras"
+    echo "ok gaming-extras $gx_set"
+    exit 0
+fi
+
+# Gaming Extras switch: explicit user setting, else ON in vPod Play and OFF in
+# regular vPod until enabled.
+gx_on=0
+if [ -r "$STATE_DIR/gaming-extras" ]; then
+    case "$(head -n 1 "$STATE_DIR/gaming-extras" 2>/dev/null)" in
+    on|1|true|yes) gx_on=1 ;;
+    esac
+elif [ "$play_mode" = 1 ]; then
+    gx_on=1
+fi
 
 case "$sdk" in iridium|reprise) ;; *) echo "invalid --sdk: $sdk (expected iridium|reprise)" >&2; exit 2;; esac
 case "$mode" in performance|accurate) ;; *) echo "invalid --mode: $mode (expected performance|accurate)" >&2; exit 2;; esac
@@ -366,8 +419,21 @@ unset VPOD_SDK VPOD_MODE VPOD_QUICK_MENU_COMBO VPOD_POWER_QM_HOLD_MS \
     VPOD_DRIVE_LOCATION VPOD_ONBOARDING VPOD_STORAGE_CHOICE \
     PODIUM_LIBRARY_TOOL
 
+VPOD_PLAY=$play_mode
+VPOD_GAMING_DIR=$STATE_DIR/gaming
+if [ "$gx_on" = 1 ]; then
+    VPOD_GAMING_EXTRAS=1
+else
+    unset VPOD_GAMING_EXTRAS 2>/dev/null || :
+fi
+if [ -n "$game_id" ]; then
+    VPOD_GAMING_GAME=$game_id
+fi
+
 export VPOD_MACHINE VPOD_CLASSIC_RAM_MB VPOD_EMU_MODE RUNNER_TMP TMPDIR \
-    FRAMES_FIFO AUDIO_OUT PODIUM_FM_SYSFS
+    FRAMES_FIFO AUDIO_OUT PODIUM_FM_SYSFS VPOD_PLAY VPOD_GAMING_DIR
+[ "$gx_on" = 1 ] && export VPOD_GAMING_EXTRAS
+[ -n "$game_id" ] && export VPOD_GAMING_GAME
 
 if [ "$print_env" = 1 ]; then
     printf 'VPOD_MACHINE=%s\n' "$VPOD_MACHINE"
@@ -391,6 +457,11 @@ if [ "$print_env" = 1 ]; then
     printf 'POWER_QM_HOLD_MS=3000\n'
     printf 'CAP_FM=%s\n' "$cap_fm"
     printf 'CAP_USB_PASSTHROUGH=%s\n' "$cap_usb_pt"
+    printf 'PLAY=%s\n' "$play_mode"
+    printf 'GAME=%s\n' "$game_id"
+    printf 'GAMING_EXTRAS=%s\n' "$gx_on"
+    printf 'GAMING_DIR=%s\n' "$VPOD_GAMING_DIR"
+    printf 'UI=%s\n' "$ui_mode"
     exit 0
 fi
 
@@ -406,6 +477,23 @@ elif [ -n "${VDISK:-}" ]; then
     mkdir -p "$VDISK"
 fi
 
+# Play boot: RepriseOS USB debug stays on (seed the usb-debug setting store:
+# key 0003 = Debugging on, key 0002 = Disk Mode off; format is
+# {type=1 bool, bytes=4} + little-endian int32). The play-launcher extension
+# reads the request file once at boot and deletes it.
+if [ "$play_mode" = 1 ] && [ -n "${VDISK:-}" ]; then
+    ud="$VDISK/Reprise/Data/Extensions/usb-debug/.settings"
+    mkdir -p "$ud"
+    printf '\001\004\001\000\000\000' > "$ud/0003"
+    printf '\001\004\000\000\000\000' > "$ud/0002"
+    if [ -n "$game_id" ]; then
+        pl="$VDISK/Reprise/Data/Extensions/play-launcher"
+        mkdir -p "$pl"
+        rm -f "$pl/status"
+        printf '%s\n' "$game_id" > "$pl/request"
+    fi
+fi
+
 if [ "$import_media" = 1 ] && [ -n "${VDISK:-}" ]; then
     if ! [ -x "$LIBRARY_TOOL" ]; then
         echo "vpod-y2reborn-launch: --import-media requested but podium-library unavailable at $LIBRARY_TOOL" >&2
@@ -417,6 +505,40 @@ if [ "$import_media" = 1 ] && [ -n "${VDISK:-}" ]; then
     else
         "$LIBRARY_TOOL" "$VDISK" "$manifest_path" "$VDISK/iPod_Control/Music"
     fi
+fi
+
+if [ "$ui_mode" = 1 ]; then
+    PANEL=${VPOD_PANEL:-/usr/bin/vpod-y2reborn-panel}
+    CTL=${VPOD_INSTALL_CTL:-/usr/bin/vpod-y2reborn-install-ctl}
+    export VPOD_INSTALL_CTL=$CTL
+    # Quote the runner invocation for the panel's --runner child.
+    runner_cmd=""
+    for a in "$RUNNER" "$@"; do
+        case "$a" in
+        *"'"*) q=$(printf '%s' "$a" | sed "s/'/'\\''/g") ;;
+        *) q=$a ;;
+        esac
+        runner_cmd="$runner_cmd '$q'"
+    done
+    runner_cmd=${runner_cmd# }
+    set -- --state "$STATE_DIR" --drive "${VDISK:-}" --tmp "${RUNNER_TMP%/}" \
+        --ctl "$CTL" --runner "$runner_cmd"
+    if [ -n "${FRAMES_FIFO:-}" ]; then
+        set -- "$@" --guest-fifo "$FRAMES_FIFO"
+    fi
+    if [ -n "${VPOD_PANEL_FB:-}" ]; then
+        set -- "$@" --fb "$VPOD_PANEL_FB"
+    elif [ -e /dev/fb0 ]; then
+        set -- "$@" --fb /dev/fb0
+    fi
+    if [ "$play_mode" = 1 ]; then
+        if [ -n "$game_id" ]; then
+            set -- "$@" --play "$game_id"
+        else
+            set -- "$@" --screen play
+        fi
+    fi
+    exec "$PANEL" "$@"
 fi
 
 exec "$RUNNER" "$@"

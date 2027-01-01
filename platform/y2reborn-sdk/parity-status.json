@@ -1,0 +1,198 @@
+{
+  "schema": "org.vpod.parity-status/v1",
+  "host": "y2reborn",
+  "branch": "platform/y2reborn-sdk",
+  "contract": "docs/PARITY-CONTRACT.md (org.vpod.parity-contract/v1)",
+  "updated": "2027-01-01",
+  "note": "Y2 Reborn is the app-package host: 480x360 Reborn panel UI (vpod-y2reborn-panel), SDK input bridge (vpod-y2reborn-input), Get More / Play bridge (vpod-y2reborn-install-ctl) and launch wrapper (vpod-y2reborn-launch). Host-side tests run on this Mac (no Y2 attached to this lane): test-y2reborn-sdk.sh, test-y2reborn-wheel.sh, test-y2reborn-play.sh, test-y2reborn-panel.sh. Anything that needs a live guest, panel or wheel on the Y2 is marked partial with that reason.",
+  "capabilities": [
+    {
+      "id": "C01",
+      "label": "Boot to guest frames",
+      "status": "implemented",
+      "reason": "Launcher boots the shared runner; the Reborn panel reads the IPF1/IPE1 stream and presents the guest's 320x240 RGB565 frame unmodified, 1:1 and centred on the 480x360 panel. Host-side verified with a synthetic IPF1 stream; a real guest boot on the Y2 was not run in this lane.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-panel.c; test-y2reborn-panel.sh (guest frame 1:1 checks); renders/y2reborn-sdk/panel-guest-frame.png"
+    },
+    {
+      "id": "C02",
+      "label": "Click-wheel input (scroll + 5 buttons)",
+      "status": "implemented",
+      "reason": "vpod-y2reborn-input maps the SDK wheel/button events (and keyboard W/A/S/D, arrows, Enter, Space, Backspace, Escape) to every docs/PLATFORMS.md key byte. Physical wheel on the Y2 not observed in this lane.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-input; test-y2reborn-wheel.sh PASS"
+    },
+    {
+      "id": "C03",
+      "label": "Performance / Accurate emulation mode",
+      "status": "implemented",
+      "reason": "Launcher --mode performance|accurate (96 vs 64 MB), persisted from the panel's System screen ($STATE_DIR/mode) and honoured on the next launch.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-launch; test-y2reborn-sdk.sh (persisted mode PASS); test-y2reborn-panel.sh (System toggle PASS); renders/y2reborn-sdk/panel-system.png"
+    },
+    {
+      "id": "C04",
+      "label": "Hold switch",
+      "status": "implemented",
+      "reason": "vpod-y2reborn-input emits the contract hold bytes L/U/H for hold on/off/toggle (and H on a keyboard); the panel reloads the gaming state on H. The physical hold switch state on the Y2 is not observed in this lane.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-input; test-y2reborn-wheel.sh (hold rows PASS)"
+    },
+    {
+      "id": "C05",
+      "label": "High frame rate (fps gate)",
+      "status": "partial",
+      "reason": "Needs a Y2 device to boot a guest and measure fps; no device run in this lane.",
+      "evidence": "tools/parity/.out/evidence/fps-gate-y2reborn-sdk/skip.txt"
+    },
+    {
+      "id": "C06",
+      "label": "Save states",
+      "status": "partial",
+      "reason": "Host UI shipped: Gaming Extras Quick Save/Load writes gx.cmd (save/load slot1), reads gx.state and shows slot/rewind state (test PASS). The runner-side Gaming Extras core (VPOD_GAMING_EXTRAS, gx.*) is not yet merged onto platform/y2reborn-sdk; merge requested from the runner owner in comms.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-panel.c; test-y2reborn-panel.sh (Gaming Extras PASS); renders/y2reborn-sdk/panel-gaming-extras.png"
+    },
+    {
+      "id": "C07",
+      "label": "Pause",
+      "status": "partial",
+      "reason": "Host action shipped: Pause row writes `pause`/`resume` to $RUNNER_TMP/gx.cmd and mirrors gx.state. Guest-side runner core merge requested (same as C06).",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-panel.c; test-y2reborn-panel.sh (Pause writes gx.cmd PASS)"
+    },
+    {
+      "id": "C08",
+      "label": "Rewind",
+      "status": "partial",
+      "reason": "Host action shipped: Rewind row sends `rewind back` and the screen reads rewind_frames/rewind_span_ms from gx.state. Guest-side runner core merge requested (same as C06).",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-panel.c; test-y2reborn-panel.sh (Gaming Extras state PASS)"
+    },
+    {
+      "id": "C09",
+      "label": "Gaming Extras toggle",
+      "status": "implemented",
+      "reason": "Persisted switch ($STATE_DIR/gaming-extras; panel toggle + `vpod-y2reborn-launch --gaming-extras on|off`), default ON in Play and OFF in regular vPod until enabled, exported as VPOD_GAMING_EXTRAS/VPOD_GAMING_DIR/VPOD_GAMING_GAME.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-launch; test-y2reborn-sdk.sh (Gaming Extras default and switch PASS); test-y2reborn-panel.sh (toggle PASS)"
+    },
+    {
+      "id": "C10",
+      "label": "Get More combined catalog",
+      "status": "implemented",
+      "reason": "Panel Get More screen over vpod-y2reborn-install-ctl: one list of click-wheel games, RepriseOS homebrew games/apps and extensions (bundled seed + live catalogs), state rows (installed/update/staged) and Install from File (.zip/.ipg from the drive or its Downloads folder).",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-install-ctl; test-y2reborn-play.sh PASS; test-y2reborn-panel.sh (Get More PASS); renders/y2reborn-sdk/panel-get-more.png"
+    },
+    {
+      "id": "C11",
+      "label": "RepriseOS homebrew catalog updates",
+      "status": "implemented",
+      "reason": "Catalog refresh (--catalog-refresh), update-available rows (--updates, state=update) and one-action update-all + apply for extensions, games and apps, surfaced in the panel's Updates screen.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-install-ctl; test-y2reborn-play.sh (refresh, updates, update-all PASS); test-y2reborn-panel.sh (Updates PASS); renders/y2reborn-sdk/panel-updates.png"
+    },
+    {
+      "id": "C12",
+      "label": "Downloads and install progress",
+      "status": "implemented",
+      "reason": "install-ctl emits numeric PROGRESS lines (streamed download, staged, applying, installed/removed, failures) on stderr; the panel draws a progress bar with percentage, note and error text and returns to Play on Menu.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-install-ctl; test-y2reborn-play.sh (PROGRESS assertions PASS); test-y2reborn-panel.sh (progress screen PASS); renders/y2reborn-sdk/panel-progress.png"
+    },
+    {
+      "id": "C13",
+      "label": "vPod Play shelf",
+      "status": "implemented",
+      "reason": "Reborn-native Play shelf on the 480x360 panel: installed games with art tiles, name, publisher and version, wheel selection, Select to play, Left for Gaming Extras, Right for Get More, Menu for System.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-panel.c; test-y2reborn-panel.sh (Play shelf PASS); renders/y2reborn-sdk/panel-play.png"
+    },
+    {
+      "id": "C14",
+      "label": "vPod Play no-GUI launch + exit to menu",
+      "status": "implemented",
+      "reason": "Selecting a game stages Reprise/Data/Extensions/play-launcher/request (old status cleared); the panel boots silently and only paints guest frames while IPE1 GAME_LIFE=1, and returns to the shelf when the runner exits (or GAME_LIFE=0). Host-side verified with a synthetic runner stream.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-panel.c; test-y2reborn-panel.sh (no-GUI gating, exit to menu PASS)"
+    },
+    {
+      "id": "C15",
+      "label": "USB-debug default ON in Play",
+      "status": "implemented",
+      "reason": "Every Play boot seeds the usb-debug settings records (0003 = Debugging on, 0002 = Disk Mode off, exact bytes) in both the launcher and the panel's launch path.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-launch; test-y2reborn-sdk.sh (USB-debug bytes PASS); test-y2reborn-panel.sh (USB-debug seeding PASS)"
+    },
+    {
+      "id": "C16",
+      "label": "Store-variant rules",
+      "status": "excluded-by-hardware",
+      "reason": "Y1/Y2 firmware targets are self-installed only: no store distribution channel exists for the Reborn app package (docs/BUNDLING.md), so there is no store variant to enforce."
+    },
+    {
+      "id": "C17",
+      "label": "Now Playing / media keys",
+      "status": "partial",
+      "reason": "No host Now Playing broker: the runner's frameout stream carries no track metadata event (only click/volume/backlight/radio/audio-rate/game), so Reborn shares the Y2Reborn media library and the guest draws Now Playing itself. A host broker needs a shared runner metadata event (comms filed).",
+      "evidence": "platform/y2reborn-sdk/README.md"
+    },
+    {
+      "id": "C18",
+      "label": "Volume",
+      "status": "partial",
+      "reason": "Guest volume/codec state is not mirrored into the Reborn OS mixer; IPE1 volume events are treated as state only. Needs a Y2 device run to close the loop.",
+      "evidence": "platform/y2reborn-sdk/README.md"
+    },
+    {
+      "id": "C19",
+      "label": "Idle screen",
+      "status": "partial",
+      "reason": "The panel keeps presenting guest frames and never blanks or sleeps while the runner runs; the Y2 panel backlight/idle-dim behaviour has not been verified on a device.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-panel.c"
+    },
+    {
+      "id": "C20",
+      "label": "Storage location",
+      "status": "implemented",
+      "reason": "Reborn onboarding cards on the panel (whole microSD card / a folder on the card / vPod's own folder) write the launcher's storage.choice; launcher keeps sd-root/sd-folder/folder + --drive-location scopes, .vpod-store ownership, refuse symlinks/unowned stores and a guarded fresh start.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-launch; test-y2reborn-sdk.sh (storage tests PASS); test-y2reborn-panel.sh (onboarding PASS); renders/y2reborn-sdk/panel-storage.png"
+    },
+    {
+      "id": "C21",
+      "label": "Battery passthrough",
+      "status": "implemented",
+      "reason": "Always-on hardware battery passthrough through Y2Reborn (Y1/Y2 rule).",
+      "evidence": "platform/y2reborn-sdk/README.md"
+    },
+    {
+      "id": "C22",
+      "label": "Self-update",
+      "status": "partial",
+      "reason": "The package bridge carries the RepriseOS update verb (install-ctl --update-reprise, digest-checked, folder-drive backup) and the in-guest reprise-update extension runs on Y2; the host-side update flow was not exercised end-to-end in this lane.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-install-ctl"
+    },
+    {
+      "id": "C23",
+      "label": "Fork backups",
+      "status": "partial",
+      "reason": "Device-owned Rockbox/PodBox/RockPod folders rely on the shared drive; no per-host backup guard on Reborn.",
+      "evidence": "platform/y2reborn-sdk/README.md"
+    },
+    {
+      "id": "C24",
+      "label": "USB import / USB role",
+      "status": "partial",
+      "reason": "USB passthrough hook coordinates podium-port + raw-gadget ownership (mock tests PASS) and --import-media imports drag-and-drop media; no device run in this lane.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-usb-hook; test-y2reborn-sdk.sh (usb passthrough hook PASS)"
+    },
+    {
+      "id": "C25",
+      "label": "Trackpad wheel + haptics (macOS)",
+      "status": "excluded-by-hardware",
+      "reason": "No trackpad on the Y2; the physical wheel is the input (C27).",
+      "evidence": "docs/PARITY-CONTRACT.md §2.1"
+    },
+    {
+      "id": "C26",
+      "label": "Touch wheel (Android/iOS)",
+      "status": "excluded-by-hardware",
+      "reason": "No touchscreen on the Y2; the physical wheel is the input (C27). Manifests no longer advertise touch inputs.",
+      "evidence": "docs/PARITY-CONTRACT.md §2.1; platform/y2reborn-sdk/*.app.json"
+    },
+    {
+      "id": "C27",
+      "label": "Tactile wheel (Y1/Y2 hardware)",
+      "status": "implemented",
+      "reason": "vpod-y2reborn-input maps the wheel as q/e rows plus absolute half-pad ring touches (@xx, 0..119, 15 pads / 30 a turn) and lift (&) per docs/CLASSIC-WHEEL.md; physical Y2 wheel not observed in this lane.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-input; test-y2reborn-wheel.sh PASS"
+    }
+  ]
+}

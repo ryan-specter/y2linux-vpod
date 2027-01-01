@@ -1,0 +1,5 @@
+# RepriseOS extensions the Y2 Reborn host package neither bundles nor offers.
+# Y2 hardware services (wifi, bluetooth, y2-radio, y2-tvout, usb-debug, reprise-update)
+# stay available: a Reborn app runs on the Y2 itself.
+extension-manager
+voice-memos

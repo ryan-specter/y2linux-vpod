@@ -45,6 +45,19 @@ for name in ("vpod.application.json", "iridium.app.json", "reprise.app.json"):
     assert d["data"]["drag_drop_library_import"] is True, name
     if name == "reprise.app.json":
         assert d["guest_api"]["reprise_extension_api"] == "2.21"
+    # Reborn's own panel UI, input bridge and Get More bridge ship in the package.
+    assert d["panel"] == "/usr/bin/vpod-y2reborn-panel", name
+    assert d["input"] == "/usr/bin/vpod-y2reborn-input", name
+    assert d["install_ctl"] == "/usr/bin/vpod-y2reborn-install-ctl", name
+    assert (root / d["icon"]).is_file(), name
+    assert d["art"]["panel"] == [480, 360], name
+    # No touch UI on the Y2: the physical wheel is the only input.
+    assert "touch" not in d["inputs"], name
+    assert "touch" not in d["capabilities"]["optional"], name
+    assert d["play"]["no_gui_boot"] is True and d["play"]["exit_to_menu"] is True, name
+    assert d["play"]["usb_debug_default_on"] is True, name
+    assert d["gaming_extras"]["default_in_play"] is True, name
+    assert d["gaming_extras"]["default_regular"] is False, name
 print("PASS: manifests valid")
 PY
 
@@ -503,5 +516,120 @@ VPOD_STATE_DIR="$tmp/state" VPOD_SD_ROOT="$tmp/no-sd-2" \
     "$here/vpod-y2reborn-launch" --sdk iridium --print-env | grep -qx 'CAP_USB_PASSTHROUGH=0' ||
     fail "USB passthrough must stay off without Iridium services"
 echo "PASS: app path runs without Iridium services (passthrough off, app-owned drive)"
+
+# 9. Play mode: --play keeps RepriseOS USB debug on (seeds the two setting
+#    records), stages the play-launcher request for --game and defaults
+#    Gaming Extras ON. Regular vPod leaves Gaming Extras OFF until enabled.
+mkdir -p "$tmp/play-card"
+: > "$runner_out"
+env -i PATH="$PATH" HOME="$tmp" \
+    FAKE_RUNNER_OUT="$runner_out" VPOD_RUNNER="$fake_runner" \
+    VPOD_STATE_DIR="$tmp/state" VPOD_RELEASE_DIR="$tmp/rel" \
+    VPOD_SD_ROOT="$tmp/play-card" PODIUM_LIBRARY_TOOL="$tmp/no-lib" \
+    PODIUM_FM_SYSFS="$tmp/no-fm" PODIUM_RAW_GADGET_NODE="$tmp/no-raw" \
+    PODIUM_RAW_GADGET_KO="$tmp/no.ko" PODIUM_PORT_TOOL="$tmp/no-port" \
+    "$here/vpod-y2reborn-launch" --sdk reprise --play --game reprise-doom \
+    "$tmp/reprise.bin" >/dev/null
+
+grep -qx 'VPOD_PLAY=1' "$runner_out" || fail "play mode VPOD_PLAY != 1"
+grep -qx 'VPOD_GAMING_EXTRAS=1' "$runner_out" || fail "Gaming Extras must default ON in Play"
+grep -qx "VPOD_GAMING_DIR=$tmp/state/gaming" "$runner_out" || fail "play mode gaming dir mismatch"
+grep -qx 'VPOD_GAMING_GAME=reprise-doom' "$runner_out" || fail "play mode game tag missing"
+req="$tmp/play-card/Reprise/Data/Extensions/play-launcher/request"
+[ "$(cat "$req" 2>/dev/null)" = "reprise-doom" ] || fail "play-launcher request not staged"
+[ ! -e "$tmp/play-card/Reprise/Data/Extensions/play-launcher/status" ] || fail "old launcher status not cleared"
+ud="$tmp/play-card/Reprise/Data/Extensions/usb-debug/.settings"
+[ "$(od -An -tx1 "$ud/0003" | tr -s ' \n' ' ' | sed 's/^ //;s/ $//')" = "01 04 01 00 00 00" ] ||
+    fail "usb-debug key 0003 not seeded as Debugging on"
+[ "$(od -An -tx1 "$ud/0002" | tr -s ' \n' ' ' | sed 's/^ //;s/ $//')" = "01 04 00 00 00 00" ] ||
+    fail "usb-debug key 0002 not seeded as Disk Mode off"
+echo "PASS: Play mode seeds USB debug + stages the game launch request"
+
+# Regular vPod: Gaming Extras default OFF, the persisted switch drives it.
+: > "$runner_out"
+rm -f "$tmp/state/gaming-extras"
+env -i PATH="$PATH" HOME="$tmp" \
+    FAKE_RUNNER_OUT="$runner_out" VPOD_RUNNER="$fake_runner" \
+    VPOD_STATE_DIR="$tmp/state" VPOD_RELEASE_DIR="$tmp/rel" \
+    VPOD_SD_ROOT="$tmp/no-sd-3" PODIUM_LIBRARY_TOOL="$tmp/no-lib" \
+    PODIUM_FM_SYSFS="$tmp/no-fm" PODIUM_RAW_GADGET_NODE="$tmp/no-raw" \
+    PODIUM_RAW_GADGET_KO="$tmp/no.ko" PODIUM_PORT_TOOL="$tmp/no-port" \
+    "$here/vpod-y2reborn-launch" --sdk iridium "$tmp/reprise.bin" >/dev/null
+if grep -q '^VPOD_GAMING_EXTRAS=' "$runner_out"; then
+    fail "regular vPod must leave Gaming Extras off by default"
+fi
+VPOD_STATE_DIR="$tmp/state" "$here/vpod-y2reborn-launch" --gaming-extras on | grep -qx 'ok gaming-extras on' ||
+    fail "--gaming-extras on did not confirm"
+[ "$(cat "$tmp/state/gaming-extras")" = "on" ] || fail "--gaming-extras on not persisted"
+: > "$runner_out"
+env -i PATH="$PATH" HOME="$tmp" \
+    FAKE_RUNNER_OUT="$runner_out" VPOD_RUNNER="$fake_runner" \
+    VPOD_STATE_DIR="$tmp/state" VPOD_RELEASE_DIR="$tmp/rel" \
+    VPOD_SD_ROOT="$tmp/no-sd-3" PODIUM_LIBRARY_TOOL="$tmp/no-lib" \
+    PODIUM_FM_SYSFS="$tmp/no-fm" PODIUM_RAW_GADGET_NODE="$tmp/no-raw" \
+    PODIUM_RAW_GADGET_KO="$tmp/no.ko" PODIUM_PORT_TOOL="$tmp/no-port" \
+    "$here/vpod-y2reborn-launch" --sdk iridium "$tmp/reprise.bin" >/dev/null
+grep -qx 'VPOD_GAMING_EXTRAS=1' "$runner_out" || fail "enabled Gaming Extras not exported"
+VPOD_STATE_DIR="$tmp/state" "$here/vpod-y2reborn-launch" --gaming-extras off >/dev/null
+[ "$(cat "$tmp/state/gaming-extras")" = "off" ] || fail "--gaming-extras off not persisted"
+# An off switch wins even in Play.
+: > "$runner_out"
+env -i PATH="$PATH" HOME="$tmp" \
+    FAKE_RUNNER_OUT="$runner_out" VPOD_RUNNER="$fake_runner" \
+    VPOD_STATE_DIR="$tmp/state" VPOD_RELEASE_DIR="$tmp/rel" \
+    VPOD_SD_ROOT="$tmp/no-sd-3" PODIUM_LIBRARY_TOOL="$tmp/no-lib" \
+    PODIUM_FM_SYSFS="$tmp/no-fm" PODIUM_RAW_GADGET_NODE="$tmp/no-raw" \
+    PODIUM_RAW_GADGET_KO="$tmp/no.ko" PODIUM_PORT_TOOL="$tmp/no-port" \
+    "$here/vpod-y2reborn-launch" --sdk reprise --play "$tmp/reprise.bin" >/dev/null
+if grep -q '^VPOD_GAMING_EXTRAS=' "$runner_out"; then
+    fail "explicitly disabled Gaming Extras must stay off in Play"
+fi
+echo "PASS: Gaming Extras default and persisted switch (on/off)"
+
+# Persisted mode from the panel's System screen.
+printf 'accurate\n' > "$tmp/state/mode"
+out_m=$(VPOD_STATE_DIR="$tmp/state" VPOD_RELEASE_DIR="$tmp/rel" \
+    VPOD_SD_ROOT="$tmp/no-sd-3" PODIUM_FM_SYSFS="$tmp/no-fm" \
+    "$here/vpod-y2reborn-launch" --sdk iridium --print-env)
+echo "$out_m" | grep -qx 'VPOD_EMU_MODE=accurate' || fail "persisted mode not honoured"
+echo "$out_m" | grep -qx 'VPOD_CLASSIC_RAM_MB=64' || fail "accurate persisted mode RAM != 64"
+rm -f "$tmp/state/mode"
+echo "PASS: persisted emulation mode"
+
+# 10. --ui starts the Reborn panel around the guest with the prepared env
+#     (splash/shelf/onboarding/Get More/Gaming Extras/System), passing the
+#     drive, state, install bridge, runner invocation and frames fifo.
+fake_panel="$tmp/fake-panel"
+panel_out="$tmp/panel.out"
+cat > "$fake_panel" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" > "$FAKE_PANEL_OUT"
+EOF
+chmod +x "$fake_panel"
+: > "$panel_out"
+env -i PATH="$PATH" HOME="$tmp" \
+    FAKE_PANEL_OUT="$panel_out" VPOD_PANEL="$fake_panel" \
+    VPOD_STATE_DIR="$tmp/state" VPOD_RELEASE_DIR="$tmp/rel" \
+    VPOD_SD_ROOT="$tmp/no-sd-3" PODIUM_LIBRARY_TOOL="$tmp/no-lib" \
+    PODIUM_FM_SYSFS="$tmp/no-fm" PODIUM_RAW_GADGET_NODE="$tmp/no-raw" \
+    PODIUM_RAW_GADGET_KO="$tmp/no.ko" PODIUM_PORT_TOOL="$tmp/no-port" \
+    VPOD_PANEL_FB="$tmp/panel.fb" \
+    "$here/vpod-y2reborn-launch" --sdk reprise --ui --play --game reprise-doom \
+    "$tmp/reprise.bin" >/dev/null
+grep -qx -- "--play" "$panel_out" || fail "UI Play mode did not pass --play"
+grep -qx 'reprise-doom' "$panel_out" || fail "UI Play mode did not pass the game id"
+grep -qx -- "--fb" "$panel_out" && grep -qx "$tmp/panel.fb" "$panel_out" || fail "UI did not pass the panel buffer"
+grep -qx "$tmp/state" "$panel_out" || fail "UI did not pass the state dir"
+grep -qx "$tmp/state/tmp" "$panel_out" || fail "UI did not pass the runner tmp"
+grep -q "reprise.bin" "$panel_out" || fail "UI did not pass the runner invocation"
+grep -q "vpod-y2reborn-install-ctl" "$panel_out" || fail "UI did not pass the Get More bridge"
+echo "PASS: --ui wraps the guest in the Reborn panel"
+
+# 11. The package's other test suites (wheel mapping, Get More bridge, panel
+#     UI) run here too so the host self-test is the package's one gate.
+sh "$here/test-y2reborn-wheel.sh" >/dev/null
+sh "$here/test-y2reborn-play.sh" >/dev/null
+sh "$here/test-y2reborn-panel.sh" >/dev/null
+echo "PASS: wheel mapping, Get More bridge and panel UI suites"
 
 echo "test-y2reborn-sdk: ok"

@@ -4,14 +4,17 @@
   "name": "vPod",
   "variant": "iridium-sdk",
   "summary": "iPod Classic emulator (Iridium SDK host adapter)",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "exec": "/usr/lib/vpod/runner",
   "host": "/usr/bin/vpod-y2reborn-launch",
   "usb_hook": "/usr/bin/vpod-y2reborn-usb-hook",
   "runtime": "y2reborn-app",
   "engine": {
     "default": "performance",
-    "modes": ["performance", "accurate"],
+    "modes": [
+      "performance",
+      "accurate"
+    ],
     "env": "VPOD_EMU_MODE",
     "jit_policy": "native-when-allowed-else-interp"
   },
@@ -24,12 +27,41 @@
     "scale_policy": "1:1-at-240p-or-sharp-fit"
   },
   "inputs": {
-    "wheel": ["up", "down", "select", "menu", "back", "left", "right", "play_pause"],
-    "touch": ["wheel_gesture_anywhere", "tap_select", "back_swipe"],
-    "keyboard": ["w", "a", "s", "d", "arrows", "enter", "space", "backspace", "escape"]
+    "wheel": [
+      "up",
+      "down",
+      "select",
+      "menu",
+      "back",
+      "left",
+      "right",
+      "play_pause"
+    ],
+    "keyboard": [
+      "w",
+      "a",
+      "s",
+      "d",
+      "arrows",
+      "enter",
+      "space",
+      "backspace",
+      "escape"
+    ],
+    "hold": [
+      "on",
+      "off",
+      "toggle"
+    ],
+    "volume": [
+      "up",
+      "down"
+    ]
   },
   "quick_menu": {
-    "combos": ["menu+play_pause"],
+    "combos": [
+      "menu+play_pause"
+    ],
     "power_hold_ms": 3000,
     "reborn_power_menu_preserved": true,
     "flag": "/data/iridium/reborn-gui-mode"
@@ -41,8 +73,20 @@
     "port_owner": "/usr/bin/podium-port"
   },
   "capabilities": {
-    "required": ["display", "input"],
-    "optional": ["audio_out", "storage", "touch", "keyboard", "physical_wheel", "fm_radio", "microphone", "usb_role", "usb_passthrough"]
+    "required": [
+      "display",
+      "input"
+    ],
+    "optional": [
+      "audio_out",
+      "storage",
+      "keyboard",
+      "physical_wheel",
+      "fm_radio",
+      "microphone",
+      "usb_role",
+      "usb_passthrough"
+    ]
   },
   "data": {
     "state_dir": "/data/apps/vpod/state",
@@ -52,14 +96,59 @@
     "folder_drive_env": "VDISK",
     "firmware_partition_env": "VDISK_FIRMWARE",
     "drive_scope_default": "sd_root",
-    "drive_scopes": ["sd_root", "sd_folder", "folder", "image"],
+    "drive_scopes": [
+      "sd_root",
+      "sd_folder",
+      "folder",
+      "image"
+    ],
     "drive_location_env": "VPOD_DRIVE_LOCATION",
     "onboarding": {
       "ask_on_first_run": true,
-      "storage_choices": ["sd_root", "sd_folder", "folder"],
+      "storage_choices": [
+        "sd_root",
+        "sd_folder",
+        "folder"
+      ],
       "fresh_start_ask": true
     },
     "non_destructive_host_files": true,
-    "drag_drop_library_import": true
+    "drag_drop_library_import": true,
+    "updates": {
+      "reprise_catalog": true,
+      "homebrew_updates": true
+    }
+  },
+  "icon": "vpod-app-tile.png",
+  "panel": "/usr/bin/vpod-y2reborn-panel",
+  "input": "/usr/bin/vpod-y2reborn-input",
+  "install_ctl": "/usr/bin/vpod-y2reborn-install-ctl",
+  "art": {
+    "tile": "vpod-app-tile.png",
+    "accent": "#5EEAD4",
+    "background": "#0B1418",
+    "panel": [
+      480,
+      360
+    ]
+  },
+  "play": {
+    "shelf": true,
+    "get_more": true,
+    "no_gui_boot": true,
+    "exit_to_menu": true,
+    "usb_debug_default_on": true,
+    "launch_request": "Reprise/Data/Extensions/play-launcher/request",
+    "launch_status": "Reprise/Data/Extensions/play-launcher/status",
+    "usb_debug_settings": "Reprise/Data/Extensions/usb-debug/.settings"
+  },
+  "gaming_extras": {
+    "default_in_play": true,
+    "default_regular": false,
+    "env": "VPOD_GAMING_EXTRAS",
+    "dir_env": "VPOD_GAMING_DIR",
+    "game_env": "VPOD_GAMING_GAME",
+    "state_file": "gx.state",
+    "command_file": "gx.cmd"
   }
 }

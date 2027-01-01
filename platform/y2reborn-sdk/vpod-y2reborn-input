@@ -1,252 +1,229 @@
 #!/bin/sh
-# vpod-y2reborn-input: Y2Reborn / Y2Linux SDK input events to vPod key bytes.
+# vpod-y2reborn-input: the Y2 Reborn SDK input bridge.
 #
-# The app SDK supplies display, lifecycle and input. vPod's shared runner
-# speaks the host contract in docs/PLATFORMS.md, so every SDK input the app
-# receives (the Y2/Y1 physical wheel and buttons when the SDK exposes them,
-# touch ring gestures, and keyboard navigation) must arrive as those bytes.
-# This wrapper is the one mapping table for the Y2Reborn target: a host
-# adapter reads SDK events and feeds this script's output to the runner's
-# stdin or keys FIFO.
+# The Y2Reborn / Y2Linux app SDK names the player's physical controls in a
+# small line protocol (one event per line, from the SDK input bridge or the
+# package's evdev reader); the Classic guest only understands the shared key
+# bytes in docs/PLATFORMS.md. This helper is that translation and nothing
+# else: it never fakes a key the hardware did not send.
 #
-# Usage:
-#   vpod-y2reborn-input EVENT [EVENT...]   map each argument as one event
-#   vpod-y2reborn-input --stdin            map one event per line as it arrives
-#   vpod-y2reborn-input --table            print the mapping table
+#   vpod-y2reborn-input [--stdin] [--out PATH] [--chord PATH]
 #
-# Events (case-insensitive; '-' and '_' are the same):
-#   wheel_up | wheel_ccw | up              q
-#   wheel_down | wheel_cw | down           e
-#   select_press | select | ok             \n   Select press
-#   select_release | select_up             NUL  Select release
-#   menu_press | menu | back_press | back  M
-#   menu_release | menu_up | back_release | back_up   m
-#   left_press | prev_press | prev         B
-#   left_release | left_up | prev_release | prev_up   b
-#   right_press | next_press | next        F
-#   right_release | right_up | next_release | next_up f
-#   play_press | play                      P
-#   play_release | play_up                 p
-#   vol_up_press / vol_up_release          V / v
-#   vol_down_press / vol_down_release      N / n
-#   hold_on / hold_off / hold_toggle       L / U / H
-#   touch <0..119> | touch_pos <0..119>    @xx  ring position, clockwise from
-#                                                12 o'clock, 120 a turn
-#   touch_down <0..119>                    &@xx fresh touch-down at a position
-#   touch_up | lift                        &
-#   touch_wake | surface_down              T    a finger rests, then lifts
-#   tap | click                            \n NUL  Select click
-#   swipe_back                             M m  back gesture
-#   chord <k>+<k>[+<k>]                    press bytes for each key in order,
-#                                          then its release bytes: menu,
-#                                          select, left, right, play
-#   key <name> [press|release]             keyboard navigation: w/up -> q,
-#                                          s/down -> e, a/left B/b, d/right F/f,
-#                                          enter \n/NUL, space P/p,
-#                                          backspace/escape/back M/m, h -> H
+# Events (one per line on stdin; words separated by spaces or tabs):
+#   wheel up | wheel down              wheel detent / PageUp / PageDown
+#   touch N                            finger on the ring at position 0..119
+#                                      (Y2 half-pad ring, 15 pads = 30 a turn)
+#   lift                               finger left the ring
+#   select down|up                     Select (click, not a hold)
+#   menu down|up                       Menu / Back
+#   left down|up | prev down|up        Previous / Left
+#   right down|up | next down|up       Next / Right
+#   play down|up | play_pause ...      Play / Pause
+#   vol up down|up | vol down down|up  inline-remote volume keys
+#   hold on|off|toggle                 hold switch bytes L/U/H
+#   key W|A|S|D|Up|Down|Left|Right|Enter|Space|Backspace|Escape|H|P
+#                                      keyboard navigation (W/A/S/D, arrows,
+#                                      Enter, Space, Backspace, Escape, H)
+#   power down|up                      power key (held 3 s opens the Reborn
+#                                      power menu; handled by the SDK layer)
 #
-# An unknown event is an error (exit 2) and writes nothing for it. Each event
-# line is validated before its bytes are written.
+# Chords (docs/PARITY-CONTRACT.md §4, Iridium's Quick Menu gesture):
+#   menu + play_pause, or menu + select  -> Quick Menu
+#   left + right + play_pause            -> guest upscale toggle
+# As on the Iridium front end the chord keys reach the guest as they are
+# pressed; when the chord completes the keys already seen are released and
+# `quick-menu` (or `upscale`) is written to the chord sink (--chord PATH,
+# default stderr) for the Reborn panel to open its overlay.
 set -eu
 
-fail() { printf 'vpod-y2reborn-input: %s\n' "$*" >&2; exit 2; }
-
-# Lower-case a word and turn '-' into '_'.
-norm() {
-    printf '%s' "$1" | tr 'A-Z' 'a-z' | tr '-' '_'
-}
-
-table() {
-    cat <<'EOF'
-wheel_up wheel_ccw up            -> q
-wheel_down wheel_cw down         -> e
-select_press select ok           -> \n
-select_release select_up         -> NUL
-menu_press menu back_press back  -> M
-menu_release menu_up back_release back_up -> m
-left_press prev_press prev       -> B
-left_release left_up prev_release prev_up -> b
-right_press next_press next      -> F
-right_release right_up next_release next_up -> f
-play_press play                  -> P
-play_release play_up             -> p
-vol_up_press / vol_up_release    -> V / v
-vol_down_press / vol_down_release -> N / n
-hold_on / hold_off / hold_toggle -> L / U / H
-touch <0..119>                   -> @xx
-touch_down <0..119>              -> &@xx
-touch_up lift                    -> &
-touch_wake surface_down          -> T
-tap click                        -> \n NUL
-swipe_back                       -> M m
-chord menu+select|menu+play|left+right+play -> press bytes then release bytes
-key <name> [press|release]       -> keyboard navigation bytes
-EOF
-}
-
-# The bytes of one simple (parameterless) event. Returns 1 when unknown.
-emit_simple() {
+out=""
+chord_sink=""
+while [ $# -gt 0 ]; do
     case "$1" in
-        wheel_up|wheel_ccw|up) printf 'q' ;;
-        wheel_down|wheel_cw|down) printf 'e' ;;
-        select_press|select|ok) printf '\n' ;;
-        select_release|select_up) printf '\0' ;;
-        menu_press|menu|back_press|back) printf 'M' ;;
-        menu_release|menu_up|back_release|back_up) printf 'm' ;;
-        left_press|prev_press|prev) printf 'B' ;;
-        left_release|left_up|prev_release|prev_up) printf 'b' ;;
-        right_press|next_press|next) printf 'F' ;;
-        right_release|right_up|next_release|next_up) printf 'f' ;;
-        play_press|play) printf 'P' ;;
-        play_release|play_up) printf 'p' ;;
-        vol_up_press) printf 'V' ;;
-        vol_up_release) printf 'v' ;;
-        vol_down_press) printf 'N' ;;
-        vol_down_release) printf 'n' ;;
-        hold_on) printf 'L' ;;
-        hold_off) printf 'U' ;;
-        hold_toggle) printf 'H' ;;
-        touch_up|lift) printf '&' ;;
-        touch_wake|surface_down) printf 'T' ;;
-        tap|click) printf '\n\0' ;;
-        swipe_back) printf 'Mm' ;;
-        *) return 1 ;;
+    --stdin) ;;
+    --out)
+        shift; [ $# -gt 0 ] || { echo "vpod-y2reborn-input: --out needs a path" >&2; exit 2; }
+        out=$1 ;;
+    --chord)
+        shift; [ $# -gt 0 ] || { echo "vpod-y2reborn-input: --chord needs a path" >&2; exit 2; }
+        chord_sink=$1 ;;
+    -h|--help)
+        sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'
+        exit 0 ;;
+    *)
+        echo "vpod-y2reborn-input: unknown argument: $1" >&2
+        exit 2 ;;
     esac
-    return 0
-}
-
-# A ring position 0..119, stripped of leading zeros so shell arithmetic is
-# decimal, not octal. Returns 1 when the value is not a position.
-clean_pos() {
-    _p=$1
-    case "$_p" in ''|*[!0-9]*) return 1 ;; esac
-    while [ "${#_p}" -gt 1 ] && [ "${_p#0}" != "$_p" ]; do _p=${_p#0}; done
-    [ "${#_p}" -le 3 ] || return 1
-    [ "$_p" -le 119 ] || return 1
-    POS=$_p
-    return 0
-}
-
-# The press and release byte of a chord key name; returns 1 when unknown.
-chord_bytes() {
-    case "$1" in
-        menu|back) CP='M'; CR='m' ;;
-        select|ok) CP='\n'; CR='\0' ;;
-        left|prev) CP='B'; CR='b' ;;
-        right|next) CP='F'; CR='f' ;;
-        play) CP='P'; CR='p' ;;
-        *) return 1 ;;
-    esac
-    return 0
-}
-
-emit_chord() {
-    _spec=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
-    _keys=$(printf '%s' "$_spec" | tr '+' ' ')
-    _press=''
-    _release=''
-    for _k in $_keys; do
-        chord_bytes "$_k" || fail "unknown chord key: $1"
-        _press="$_press$CP"
-        _release="$_release$CR"
-    done
-    [ -n "$_press" ] || fail "empty chord"
-    printf "$_press$_release"
-}
-
-emit_key() {
-    _name=$(norm "$1")
-    _state=${2:-tap}
-    case "$_name:$_state" in
-        w:press|up:press) printf 'q' ;;
-        s:press|down:press) printf 'e' ;;
-        w:tap|up:tap) printf 'q' ;;
-        s:tap|down:tap) printf 'e' ;;
-        a:press|left:press) printf 'B' ;;
-        a:release|left:release) printf 'b' ;;
-        a:tap|left:tap) printf 'Bb' ;;
-        d:press|right:press) printf 'F' ;;
-        d:release|right:release) printf 'f' ;;
-        d:tap|right:tap) printf 'Ff' ;;
-        enter:press|return:press) printf '\n' ;;
-        enter:release|return:release) printf '\0' ;;
-        enter:tap|return:tap) printf '\n\0' ;;
-        space:press) printf 'P' ;;
-        space:release) printf 'p' ;;
-        space:tap) printf 'Pp' ;;
-        backspace:press|escape:press|back:press) printf 'M' ;;
-        backspace:release|escape:release|back:release) printf 'm' ;;
-        backspace:tap|escape:tap|back:tap) printf 'Mm' ;;
-        h:press|h:tap) printf 'H' ;;
-        *) fail "unknown key event: $1 ${2:-}" ;;
-    esac
-}
-
-# One event line: words separated by spaces. Validated before any byte of the
-# line is written.
-map_line() {
-    _line=$1
-    _line=$(printf '%s' "$_line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-    [ -n "$_line" ] || return 0
-    case "$_line" in \#*) return 0 ;; esac
-    set -f
-    # shellcheck disable=SC2086
-    set -- $_line
-    set +f
-    _cmd=$(norm "$1")
-    case "$_cmd" in
-        touch|touch_pos|wheel_gesture)
-            [ $# -eq 2 ] || fail "touch needs one position: $_line"
-            clean_pos "$2" || fail "touch position must be 0..119: $2"
-            printf '@%02x' "$POS"
-            ;;
-        touch_down)
-            [ $# -eq 2 ] || fail "touch_down needs one position: $_line"
-            clean_pos "$2" || fail "touch position must be 0..119: $2"
-            printf '&@%02x' "$POS"
-            ;;
-        chord)
-            [ $# -eq 2 ] || fail "chord needs one name: $_line"
-            emit_chord "$2"
-            ;;
-        key)
-            [ $# -eq 2 ] || [ $# -eq 3 ] || fail "key needs a name and optional press|release: $_line"
-            emit_key "$2" "${3:-tap}"
-            ;;
-        *)
-            [ $# -eq 1 ] || fail "unknown event: $_line"
-            emit_simple "$_cmd" || fail "unknown event: $_line"
-            ;;
-    esac
-}
-
-if [ $# -eq 0 ]; then
-    fail "no event given (use EVENT..., --stdin or --table)"
-fi
-case "$1" in
-    --table)
-        table
-        exit 0
-        ;;
-    --stdin)
-        while IFS= read -r _line || [ -n "$_line" ]; do
-            map_line "$_line"
-        done
-        exit 0
-        ;;
-    --help|-h)
-        sed -n '2,/^set -eu/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
-        exit 0
-        ;;
-esac
-# A multi-word event may be given as separate arguments (touch 28,
-# key a press, chord menu+play); otherwise every argument is one event line.
-case "$1" in
-    touch|touch_pos|wheel_gesture|touch_down|chord|key)
-        map_line "$*"
-        exit 0
-        ;;
-esac
-for _arg in "$@"; do
-    map_line "$_arg"
+    shift
 done
+
+if [ -n "$out" ]; then
+    exec 3>"$out"
+fi
+
+muted=0
+emit() {
+    [ "$muted" = 1 ] && return 0
+    if [ -n "$out" ]; then
+        printf "$1" >&3
+    else
+        printf "$1"
+    fi
+}
+
+notify() {
+    if [ -n "$chord_sink" ]; then
+        printf '%s\n' "$1" >>"$chord_sink"
+    else
+        printf 'chord %s\n' "$1" >&2
+    fi
+}
+
+menu_down=0
+select_down=0
+play_down=0
+left_down=0
+right_down=0
+swallow=0
+
+all_up() {
+    [ "$menu_down" = 0 ] && [ "$select_down" = 0 ] && [ "$play_down" = 0 ] &&
+        [ "$left_down" = 0 ] && [ "$right_down" = 0 ]
+}
+
+release_chord_keys() {
+    emit 'm'
+    emit '\000'
+    emit 'b'
+    emit 'f'
+    emit 'p'
+}
+
+# fire_chord ACTION: the gesture completed; tell the panel and swallow the
+# rest of it.
+fire_chord() {
+    release_chord_keys
+    notify "$1"
+    swallow=1
+}
+
+# handle_key_fields NAME STATE: shared press/release bookkeeping for the five
+# chord-capable buttons. STATE is down/up.
+button_event() {
+    name=$1
+    state=$2
+    case "$name" in
+    menu)
+        if [ "$state" = down ]; then menu_down=1; emit 'M'; else menu_down=0; emit 'm'; fi ;;
+    select)
+        if [ "$state" = down ]; then select_down=1; emit '\n'; else select_down=0; emit '\000'; fi ;;
+    play|play_pause)
+        name=play
+        if [ "$state" = down ]; then play_down=1; emit 'P'; else play_down=0; emit 'p'; fi ;;
+    left|prev)
+        name=left
+        if [ "$state" = down ]; then left_down=1; emit 'B'; else left_down=0; emit 'b'; fi ;;
+    right|next)
+        name=right
+        if [ "$state" = down ]; then right_down=1; emit 'F'; else right_down=0; emit 'f'; fi ;;
+    *)
+        echo "vpod-y2reborn-input: unknown button: $name" >&2
+        return 1 ;;
+    esac
+}
+
+chord_check() {
+    [ "$swallow" = 1 ] && { all_up && swallow=0; }
+    if [ "$menu_down" = 1 ] && { [ "$play_down" = 1 ] || [ "$select_down" = 1 ]; }; then
+        fire_chord quick-menu
+        return 0
+    fi
+    if [ "$left_down" = 1 ] && [ "$right_down" = 1 ] && [ "$play_down" = 1 ]; then
+        fire_chord upscale
+        return 0
+    fi
+    return 1
+}
+
+handle() {
+    set -- $1
+    [ $# -gt 0 ] || return 0
+    word=$1
+    shift || :
+    if [ "$swallow" = 1 ]; then
+        # Keep the chord keys' state current, but send nothing until every
+        # chord key is released.
+        case "$word" in
+        menu|select|play|play_pause|left|prev|right|next)
+            muted=1
+            button_event "$word" "${1:-up}" || :
+            muted=0
+            chord_check || :
+            return 0 ;;
+        *) return 0 ;;
+        esac
+    fi
+    case "$word" in
+    wheel)
+        case "${1:-}" in
+        up|ccw|anticlockwise) emit 'q' ;;
+        down|cw|clockwise) emit 'e' ;;
+        *) echo "vpod-y2reborn-input: wheel needs up|down" >&2; return 1 ;;
+        esac ;;
+    pageup) emit 'q' ;;
+    pagedown) emit 'e' ;;
+    touch|abs|pos)
+        n=${1:-}
+        case "$n" in ''|*[!0-9]*) echo "vpod-y2reborn-input: touch needs a position 0..119" >&2; return 1 ;; esac
+        if [ "$n" -gt 119 ]; then
+            echo "vpod-y2reborn-input: touch position $n is outside 0..119" >&2
+            return 1
+        fi
+        emit "$(printf '@%02x' "$n")" ;;
+    lift|release_wheel)
+        emit '&' ;;
+    select|menu|play|play_pause|left|prev|right|next)
+        state=${1:-down}
+        button_event "$word" "$state"
+        chord_check || : ;;
+    vol)
+        which=${1:-}
+        state=${2:-down}
+        case "$which:$state" in
+        up:down) emit 'V' ;; up:up) emit 'v' ;;
+        down:down) emit 'N' ;; down:up) emit 'n' ;;
+        *) echo "vpod-y2reborn-input: vol needs up|down then down|up" >&2; return 1 ;;
+        esac ;;
+    hold)
+        case "${1:-toggle}" in
+        on) emit 'L' ;; off) emit 'U' ;; toggle) emit 'H' ;;
+        *) echo "vpod-y2reborn-input: hold needs on|off|toggle" >&2; return 1 ;;
+        esac ;;
+    power)
+        : ;; # the SDK layer owns the power key and its 3 s hold
+    key)
+        k=${1:-}
+        case "$k" in
+        w|W|Up) emit 'q' ;;
+        s|S|Down) emit 'e' ;;
+        a|A|Left) emit 'B'; emit 'b' ;;
+        d|D|Right) emit 'F'; emit 'f' ;;
+        Enter|enter|Return|Space|space) emit '\n'; emit '\000' ;;
+        Backspace|backspace|Escape|escape|Esc) emit 'M'; emit 'm' ;;
+        h|H) emit 'H' ;;
+        p|P) emit 'P'; emit 'p' ;;
+        *) echo "vpod-y2reborn-input: unknown key: $k" >&2; return 1 ;;
+        esac ;;
+    ""|\#*)
+        : ;;
+    *)
+        echo "vpod-y2reborn-input: unknown event: $word" >&2
+        return 1 ;;
+    esac
+}
+
+rc=0
+while IFS= read -r line || [ -n "$line" ]; do
+    handle "$line" || rc=1
+done
+exit $rc
