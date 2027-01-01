@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <!-- AltStore / SideStore: a sideloaded developer build keeps get-task-allow,
+         so "Enable JIT" (debugger attach) lets the runner map executable pages
+         and run its arm64 JIT instead of the interpreter. -->
+    <key>get-task-allow</key><true/>
+    <key>dynamic-codesigning</key><true/>
+    <key>com.apple.security.cs.allow-jit</key><true/>
+</dict></plist>

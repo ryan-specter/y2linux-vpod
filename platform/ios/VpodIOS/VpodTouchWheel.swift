@@ -111,6 +111,163 @@ struct VpodWheelGeometry: Equatable {
     }
 }
 
+/// Free-scroll finger reposition model for off-wheel touches (screen-only,
+/// floating, landscape and full-surface gestures that are not on the drawn
+/// wheel). Mirrors Android's VpodWheelInput: a lifted finger leaves a virtual
+/// wheel position and the angle it lifted at for a 1500 ms reposition window.
+/// A re-placement inside the window lands relative to that angle on the held
+/// phase; after the window is idle, the next placement starts fresh at its own
+/// absolute angle instead of keeping stale phase.
+struct VpodWheelReposition {
+    static let windowSeconds: TimeInterval = 1.5
+    static let holdSeconds: TimeInterval = 0.45
+    static let ghostFadeSeconds: TimeInterval = 0.2
+    static let ringIdleSeconds: TimeInterval = 1.2
+    static let ringFadeSeconds: TimeInterval = 0.5
+    static let showSeconds: TimeInterval = 0.11
+    static let ghostDotAlpha = 0.35
+    static let ringIdleAlpha = 0.45
+    static let landingSlop: CGFloat = 5
+
+    private(set) var phaseDeg: Double = 0
+    private(set) var touched = false
+    private var shownAt: TimeInterval = 0
+    private var alphaAtLift: Double = 0
+    private(set) var liftedAt: TimeInterval?
+    private(set) var restGeometry: VpodWheelGeometry?
+    private(set) var liftAngleDeg: Double = 0
+
+    static func wrap360(_ degrees: Double) -> Double {
+        let d = degrees.truncatingRemainder(dividingBy: 360)
+        return d < 0 ? d + 360 : d
+    }
+
+    static func wrap180(_ degrees: Double) -> Double {
+        var d = degrees.truncatingRemainder(dividingBy: 360)
+        if d > 180 { d -= 360 }
+        if d < -180 { d += 360 }
+        return d
+    }
+
+    var hasRestGeometry: Bool { restGeometry != nil }
+    var atRest: Bool { !touched && restGeometry == nil }
+
+    mutating func beginTouch(at time: TimeInterval) {
+        let a = ringAlpha(time)
+        touched = true
+        shownAt = a > 0.02 ? time - a * Self.showSeconds : time
+    }
+
+    mutating func endTouch(at time: TimeInterval) {
+        alphaAtLift = ringAlpha(time)
+        touched = false
+        liftedAt = time
+    }
+
+    /// Drop the window and stale geometry at once (hold, cancellation, loss).
+    mutating func forceRest() {
+        touched = false
+        liftedAt = nil
+        restGeometry = nil
+        liftAngleDeg = 0
+        alphaAtLift = 0
+    }
+
+    /// The reposition window closed while idle: drop stale lift geometry.
+    mutating func resetFromIdle() {
+        liftedAt = nil
+        restGeometry = nil
+        liftAngleDeg = 0
+    }
+
+    /// A fresh placement after idle: absolute finger angle on its new centre.
+    mutating func freshPlace(angleDeg: Double) {
+        phaseDeg = Self.wrap360(angleDeg)
+        restGeometry = nil
+        liftAngleDeg = 0
+    }
+
+    mutating func addTurn(_ deltaDeg: Double) {
+        phaseDeg = Self.wrap360(phaseDeg + deltaDeg)
+    }
+
+    /// Relative landing on the held phase: a jump, not motion.
+    @discardableResult
+    mutating func land(deltaDeg: Double) -> Double {
+        if deltaDeg != 0 { phaseDeg = Self.wrap360(phaseDeg + deltaDeg) }
+        return phaseDeg
+    }
+
+    /// Landing for a touch placed at `point` relative to the remembered wheel
+    /// and the angle the finger lifted at. Nil when no wheel is remembered or
+    /// the touch is too near its centre to give a reliable angle.
+    @discardableResult
+    mutating func land(newPoint: CGPoint) -> Double? {
+        guard let g = restGeometry else { return nil }
+        guard g.distance(newPoint) >= Self.landingSlop else { return nil }
+        let delta = Self.wrap180(g.angle(newPoint) - liftAngleDeg)
+        return land(deltaDeg: delta)
+    }
+
+    mutating func remember(geometry: VpodWheelGeometry, liftAngleDeg: Double) {
+        restGeometry = geometry
+        self.liftAngleDeg = Self.wrap360(liftAngleDeg)
+    }
+
+    func inRepositionWindow(_ time: TimeInterval) -> Bool {
+        guard let lifted = liftedAt else { return false }
+        let elapsed = time - lifted
+        return elapsed >= 0 && elapsed < Self.windowSeconds
+    }
+
+    private static func lerp(_ a: Double, _ b: Double, _ t: Double) -> Double {
+        if t <= 0 { return a }
+        if t >= 1 { return b }
+        return a + (b - a) * t
+    }
+
+    private func entrance(_ time: TimeInterval) -> Double {
+        let since = time - shownAt
+        if since >= Self.showSeconds { return 1 }
+        if since <= 0 { return 0 }
+        let t = since / Self.showSeconds
+        return t * (2 - t)
+    }
+
+    /// Ring opacity: solid while placed, briefly held after liftoff, eases to
+    /// the subtle idle ring through the window, lingers past it, then fades.
+    func ringAlpha(_ time: TimeInterval) -> Double {
+        if touched { return entrance(time) }
+        guard let lifted = liftedAt else { return 0 }
+        let s = time - lifted
+        if s <= Self.holdSeconds { return alphaAtLift }
+        if s <= Self.windowSeconds {
+            return alphaAtLift * Self.lerp(1, Self.ringIdleAlpha,
+                (s - Self.holdSeconds) / (Self.windowSeconds - Self.holdSeconds))
+        }
+        let idleEnd = Self.windowSeconds + Self.ghostFadeSeconds + Self.ringIdleSeconds
+        if s <= idleEnd { return alphaAtLift * Self.ringIdleAlpha }
+        let fade = s - idleEnd
+        if fade >= Self.ringFadeSeconds { return 0 }
+        return alphaAtLift * Self.ringIdleAlpha * (1 - fade / Self.ringFadeSeconds)
+    }
+
+    /// Dot opacity: solid while placed, dims to the ghost through the hold,
+    /// holds the ghost through the window, then fades once the window closes.
+    func dotAlpha(_ time: TimeInterval) -> Double {
+        if touched { return entrance(time) }
+        guard let lifted = liftedAt else { return 0 }
+        let s = time - lifted
+        if s <= Self.holdSeconds {
+            return alphaAtLift * Self.lerp(1, Self.ghostDotAlpha, max(0, s) / Self.holdSeconds)
+        }
+        if s <= Self.windowSeconds { return alphaAtLift * Self.ghostDotAlpha }
+        let fade = s - Self.windowSeconds
+        if fade >= Self.ghostFadeSeconds { return 0 }
+        return alphaAtLift * Self.ghostDotAlpha * (1 - fade / Self.ghostFadeSeconds)
+    }
+}
+
 /// Turns raw multi-touch into runner key bytes and haptics. The owner feeds
 /// touches and calls `tick` while `isActive`. It never draws.
 final class VpodTouchWheel {
@@ -145,6 +302,10 @@ final class VpodTouchWheel {
     /// Bounds for the floating wheel that appears under off-wheel touches.
     var area = CGRect.zero
     var floating = VpodFloatingWheelState()
+    private var reposition = VpodWheelReposition()
+    private var freeScrollLanded = false
+    /// Current virtual finger angle for free-scroll placement (degrees, 0 = 12 o'clock).
+    var freeScrollPhaseDeg: Double { reposition.phaseDeg }
 
     private enum Kind { case fixed, floating, seeking, linear, edge }
     private var kind = Kind.fixed
@@ -225,17 +386,42 @@ final class VpodTouchWheel {
         heading = nil
         inCombo = false
         startButton = .select
+        freeScrollLanded = false
         if onFixed(p), let f = fixed {
             kind = .fixed
             wheel = f
+            reposition.resetFromIdle()
         } else if p.x - area.minX < 20 { // the physical left edge of the usable area
             kind = .edge
+            reposition.resetFromIdle()
             return
-        } else if floating.isVisible && floatingGeometry.distance(p) <= floatingGeometry.radius {
+        } else if reposition.inRepositionWindow(time), let rest = reposition.restGeometry {
+            // Free-scroll re-placement inside the reposition window: the
+            // finger lands where it sits on the remembered wheel, relative to
+            // the angle it lifted at, on the held phase.
+            reposition.beginTouch(at: time)
             kind = .floating
-            wheel = floatingGeometry
-            floating.updateFingerCue(touchX: p.x, touchY: p.y, now: time)
+            wheel = rest
+            freeScrollLanded = true
+            startButton = wheel.button(p)
+            lastAngle = wheel.angle(p)
+            _ = reposition.land(newPoint: p)
+            if floating.isVisible { floating.updateFingerCue(touchX: p.x, touchY: p.y, now: time) }
+            if startButton != .select { touchDownAtPhase() }
+            return
         } else {
+            reposition.resetFromIdle()
+            reposition.beginTouch(at: time)
+            if floating.isVisible && floatingGeometry.distance(p) <= floatingGeometry.radius {
+                kind = .floating
+                wheel = floatingGeometry
+                floating.updateFingerCue(touchX: p.x, touchY: p.y, now: time)
+                startButton = wheel.button(p)
+                lastAngle = wheel.angle(p)
+                reposition.freshPlace(angleDeg: lastAngle)
+                if startButton != .select { touchDown(ringPosition(p)) }
+                return
+            }
             kind = .seeking
             return
         }
@@ -263,6 +449,28 @@ final class VpodTouchWheel {
     private func ringPosition(_ p: CGPoint) -> Int {
         raw96 = wheel.raw96(p)
         return feel == .stepped ? VpodWheelGeometry.wirePos(raw96: raw96) : wheel.pad(p)
+    }
+
+    private func padForPhase(_ phase: Double) -> Int {
+        let angle = VpodWheelReposition.wrap360(phase)
+        return min(119, Int(angle / 3.0))
+    }
+
+    private func raw96ForPhase(_ phase: Double) -> Int {
+        let angle = VpodWheelReposition.wrap360(phase)
+        return Int((angle / Self.stepDegrees).rounded()) % 96
+    }
+
+    /// Touch-down at the held free-scroll phase, never an absolute re-anchor.
+    private func touchDownAtPhase() {
+        let phase = reposition.phaseDeg
+        switch feel {
+        case .stepped:
+            raw96 = raw96ForPhase(phase)
+            touchDown(VpodWheelGeometry.wirePos(raw96: raw96))
+        case .absolute, .relative:
+            touchDown(padForPhase(phase))
+        }
     }
 
     /// A further finger turns the gesture into a combo holding every button
@@ -457,11 +665,24 @@ final class VpodTouchWheel {
             if travel > Self.slop * 2 { moved = true }
             return
         }
-        guard ringDown else { touchDown(ringPosition(p)); return }
+        guard ringDown else {
+            if kind == .floating && freeScrollLanded {
+                // Dragging out of the Select centre keeps the landed phase.
+                touchDownAtPhase()
+            } else {
+                if kind == .floating { reposition.freshPlace(angleDeg: a) }
+                touchDown(ringPosition(p))
+            }
+            lastAngle = a
+            return
+        }
         let d = Self.wrap(a - lastAngle)
-        if abs(d) < 90 { accum += d }
+        if abs(d) < 90 {
+            accum += d
+            if kind == .floating { reposition.addTurn(d) }
+        }
         if feel == .absolute {
-            let pos = wheel.pad(p)
+            let pos = (kind == .floating && freeScrollLanded) ? padForPhase(reposition.phaseDeg) : wheel.pad(p)
             if pos != pad { pad = pos; send(VpodKeyByte.touchPositionBytes(pos)) }
         }
         if travel > Self.slop * 1.5 { moved = true }
@@ -491,11 +712,17 @@ final class VpodTouchWheel {
             anchorFloating(c, finger: p, time: time)
             wheel = floatingGeometry
             kind = .floating
+            freeScrollLanded = false
             touchDown(ringPosition(start))
+            reposition.freshPlace(angleDeg: wheel.angle(start))
             let a = wheel.angle(p)
             accum = Self.wrap(a - wheel.angle(start))
+            reposition.addTurn(accum)
             lastAngle = a
-            if feel == .absolute { pad = wheel.pad(p); send(VpodKeyByte.touchPositionBytes(pad)) }
+            if feel == .absolute {
+                pad = padForPhase(reposition.phaseDeg)
+                send(VpodKeyByte.touchPositionBytes(pad))
+            }
             spend()
         } else if travel >= 44 {
             let dy = p.y - start.y
@@ -569,12 +796,21 @@ final class VpodTouchWheel {
         clicked = []
         primary = nil
         finish(time)
+        reposition.forceRest()
+        freeScrollLanded = false
     }
 
     private func finish(_ time: Double) {
         lift()
+        if kind == .floating && moved {
+            // A real free-scroll gesture leaves its wheel geometry, virtual
+            // finger phase and lift angle for the reposition window.
+            reposition.remember(geometry: wheel, liftAngleDeg: lastAngle)
+        }
+        reposition.endTouch(at: time)
         inCombo = false
         moved = false
+        freeScrollLanded = false
         if floating.hasFingerCue { floating.endTouch(now: time) }
     }
 }

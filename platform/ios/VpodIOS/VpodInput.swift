@@ -50,7 +50,7 @@ public enum VpodBuildFlavour: Int {
     case sideload = 0
     case storeCompliant = 1
 
-    public var displayName: String { self == .storeCompliant ? "Rockbox UI Simulator" : "vPod" }
+    public var displayName: String { self == .storeCompliant ? "vPod — Digital Audio Player" : "vPod" }
     public var defaultSystem: VpodGuestSystem { self == .storeCompliant ? .rockbox : .repriseOS }
     public var bundlesProprietaryFirmware: Bool { self == .sideload }
 
@@ -59,6 +59,31 @@ public enum VpodBuildFlavour: Int {
             return .storeCompliant
         }
         return .sideload
+    }
+}
+
+/// Runtime check for executable memory: an App Store build's sandbox refuses
+/// RWX pages, while a jailbroken device or an AltStore/sideload build launched
+/// with a debugger (get-task-allow + dynamic-codesigning) allows them. The
+/// runner's arm64 JIT turns on only when this probe succeeds; otherwise it
+/// runs the W^X-safe interpreter (VPOD_NO_JIT=1).
+public enum VpodJitProbe {
+    public private(set) static var available: Bool = probe()
+
+    /// Map one RWX page (what the JIT does) and a RW->RX mprotect round trip.
+    static func probe() -> Bool {
+        let page = Int(sysconf(Int32(_SC_PAGESIZE)))
+        let size = max(page, 4096)
+        #if os(iOS)
+        guard let p = mmap(nil, size, PROT_READ | PROT_WRITE | PROT_EXEC,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
+              p != MAP_FAILED else { return false }
+        let ok = mprotect(p, size, PROT_READ | PROT_EXEC) == 0
+        munmap(p, size)
+        return ok
+        #else
+        return true
+        #endif
     }
 }
 
@@ -140,20 +165,24 @@ public struct VpodLayoutMetrics: Equatable {
 }
 
 /// Backlight & media-volume contract per AGENTS.md §2f:
-/// - Phones drive real UIScreen brightness (0..32 -> 0.05..1.0) and media volume.
+/// - Phones drive real UIScreen brightness (0..32 -> 0.10..1.0) and media volume.
 /// - Non-phone hosts (iPad / desktop) keep simulated backlight at 100% and show
 ///   a hint when guest backlight is low (<= 8/32).
 public struct VpodBacklightState: Equatable {
     public let guestLevel: Int
     public let hostScreenBrightness: Double
     public let showsLowBacklightHint: Bool
+    /// Dim readable floor for guest backlight off (0) and its idle dim (level 3).
+    /// The phone has no transflective LCD: the guest keeps drawing its own idle
+    /// status/time frame after its backlight goes off, and that frame has to
+    /// stay visible instead of going black.
+    public static let phoneIdleFloor = 0.10
 
     public static func evaluate(guestLevel rawLevel: UInt32, isPhone: Bool) -> VpodBacklightState {
         let level = min(32, max(0, Int(rawLevel & 0xff)))
         if isPhone {
-            // Keep a 5% dim floor so the user can always wake/read the phone screen.
             let norm = Double(level) / 32.0
-            let brightness = max(0.05, min(1.0, norm))
+            let brightness = max(phoneIdleFloor, min(1.0, norm))
             return VpodBacklightState(guestLevel: level,
                                       hostScreenBrightness: brightness,
                                       showsLowBacklightHint: false)

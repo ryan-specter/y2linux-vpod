@@ -35,6 +35,12 @@ final class VpodSceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let ws = scene as? UIWindowScene else { return }
         let w = UIWindow(windowScene: ws)
+        if let parent = Self.host.parent {
+            Self.host.willMove(toParent: nil)
+            Self.host.view.removeFromSuperview()
+            Self.host.removeFromParent()
+            parent.dismiss(animated: false)
+        }
         let nav = UINavigationController(rootViewController: Self.root)
         nav.setViewControllers([Self.root, Self.host], animated: false)
         nav.setNavigationBarHidden(true, animated: false)
@@ -264,6 +270,7 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
             if reset { boot(); return }
             wheel.cancel(time: now)
             stopped = true
+            setDisplayAwake(false)
             refresh()
             show("\(input.system.title) stopped.\nTap the centre button to start it again.")
         }
@@ -332,6 +339,8 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
         haptics.play(.click)
     }
 
+    private var driveDeletedNoticeShown = false
+
     private func boot() {
         wheel.cancel(time: now)
         input.holdOn = false // a fresh runner starts unlocked
@@ -342,6 +351,15 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
         updateBattery()
         updateBar()
         session.start(input.system, mode: input.mode, repriseos: !input.rawFirmware)
+        setDisplayAwake(true)
+        driveDeletedNoticeShown = false
+        // The Drive folder was deleted in Files before this launch: vPod made
+        // it again in init. Say so once, never on a fresh install.
+        if session.driveRecreated, defaults.bool(forKey: "onboarded") {
+            alert("vPod's drive folder was gone",
+                  "The Drive folder in Files had been deleted. vPod made it again and starts fresh — anything that was in it is gone. Nothing outside vPod's drive was touched.")
+        }
+        session.driveRecreated = false
     }
 
     // MARK: First-run storage onboarding
@@ -398,6 +416,17 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
     /// The simulator and desktop report an unknown state or a negative level, so
     /// they stay at 100 % on battery with no bolt or Charged mark.
     private func updateBattery() {
+        // A Drive folder deleted in Files while the guest ran: stop the guest
+        // the normal way, make the folder again, and say so once. vPod erases
+        // nothing; what was in the folder is already gone.
+        if session.running, !session.drivePresent, !driveDeletedNoticeShown {
+            driveDeletedNoticeShown = true
+            try? FileManager.default.createDirectory(at: session.drive, withIntermediateDirectories: true)
+            boot()
+            alert("vPod's drive folder was deleted",
+                  "vPod stopped cleanly, made the Drive folder again, and started fresh. Anything that was in it is gone — it was deleted outside vPod. Nothing else was touched.")
+            return
+        }
         let device = UIDevice.current
         let state: VpodBatteryLevelState
         switch device.batteryState {
@@ -597,6 +626,19 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
         haptics.suspend()
         restoreBrightness()
         firstLevel = nil
+        setDisplayAwake(false)
+    }
+
+    /// Keep the phone screen on while a guest runs: the iPod's idle state is
+    /// the guest's own frame drawn after its backlight goes off, and iOS auto-lock
+    /// would turn the phone screen off before that idle screen appears. The
+    /// phone's own lock button and the system lock screen still work.
+    private func setDisplayAwake(_ awake: Bool) {
+        #if canImport(UIKit) && os(iOS)
+        if UIApplication.shared.isIdleTimerDisabled != awake {
+            UIApplication.shared.isIdleTimerDisabled = awake
+        }
+        #endif
     }
 
     private func restoreBrightness() {
@@ -604,7 +646,10 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
         savedBrightness = nil
     }
 
-    func resume() { becomeFirstResponder() }
+    func resume() {
+        becomeFirstResponder()
+        if session.running { setDisplayAwake(true) }
+    }
 
     // MARK: Guest events
 
@@ -703,8 +748,23 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
                 input.mode = m; defaults.set(m.rawValue, forKey: "mode"); boot()
             }
         })
+        var getMore: [UIMenuElement] = []
+        if input.system == .repriseOS && !input.rawFirmware && session.firmware("reprise.bin") != nil {
+            getMore.append(item("Get More…", "plus.circle") { [unowned self] in openGetMore() })
+        }
+        if !isStoreBuild {
+            getMore.append(item("Update RepriseOS & Extensions…", "arrow.triangle.2.circlepath") { [unowned self] in openRepriseUpdate() })
+        }
         return [
             UIMenu(title: "System", image: UIImage(systemName: "ipod"), children: systemMenu),
+            UIMenu(title: "vPod Play", image: UIImage(systemName: "gamecontroller"), children: [
+                item("Game Shelf…", "square.grid.2x2") { [unowned self] in openPlay() },
+            ]),
+            UIMenu(title: "Get More", image: UIImage(systemName: "square.grid.2x2"), children: getMore),
+            UIMenu(title: "Calendars", image: UIImage(systemName: "calendar"), children: [
+                item("Sync Calendar", "calendar") { [unowned self] in openCalendarSync() },
+                item("Import .ics File", "doc") { [unowned self] in openCalendarImport() },
+            ]),
             UIMenu(title: "Import Music", image: UIImage(systemName: "music.note"), children: [
                 item("From Files", "folder") { [unowned self] in pick([.audio, .mpeg4Movie, .folder], firmware: false) },
                 item("From Music Library", "music.note.list") { [unowned self] in pickLibrary() },
@@ -731,6 +791,96 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
                 item("Install Firmware Files") { [unowned self] in pick([.data], firmware: true) },
             ]),
         ]
+    }
+
+    private var getMore: VpodGetMoreController?
+    private var calendars: VpodCalendarController?
+    private var play: VpodPlayController?
+    private var isStoreBuild: Bool { input.flavour == .storeCompliant }
+
+    /// Get More: the catalog groups (Click-wheel Games, Games, Apps,
+    /// Extensions), Games > Install from File…, and installs under the
+    /// restart-notice contract.
+    private func openGetMore() {
+        let more = VpodGetMoreController(session: session, drive: session.drive) { [unowned self] in
+            self.boot()
+        }
+        getMore = more
+        more.present(from: self)
+    }
+
+    /// vPod Play: the games-only shelf. Launching a game stages the one-shot
+    /// play-launcher request, stops the guest and boots RepriseOS into it.
+    private func openPlay() {
+        let p = VpodPlayController(session: session) { [unowned self] in
+            input.system = .repriseOS
+            input.rawFirmware = false
+            defaults.set(VpodGuestSystem.repriseOS.rawValue, forKey: "system")
+            defaults.set(false, forKey: "rawFirmware")
+            boot()
+        }
+        play = p
+        present(UINavigationController(rootViewController: p), animated: true)
+    }
+
+    /// Self-update: latest RepriseOS release bundle and extensions, plus
+    /// installed extensions that are newer in the vPod/RepriseOS catalogs.
+    private func openRepriseUpdate() {
+        if isStoreBuild {
+            alert("Online updates are off", "This build uses Developer > Install Firmware Files for local firmware.")
+            return
+        }
+        let a = UIAlertController(title: "Update RepriseOS & Extensions?",
+                                  message: "vPod downloads the latest RepriseOS release bundle, checks its checksums, updates installed extensions, and restarts. Your music and settings are kept.",
+                                  preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "Update & Restart", style: .default) { [unowned self] _ in
+            session.stopForInstall { [weak self] ok in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    guard ok else {
+                        self.alert("Could not update RepriseOS", "The guest is still stopping. Try again in a moment.")
+                        return
+                    }
+                    let drive = self.session.drive
+                    let fw = self.session.userFirmware
+                    let osos = self.session.firmware("osos.bin")
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        var message: String?
+                        var failure: String?
+                        do { message = try VpodRepriseUpdater.update(drive: drive, firmwareDir: fw, osos: osos) }
+                        catch { failure = error.localizedDescription }
+                        DispatchQueue.main.async {
+                            self.boot()
+                            if let failure {
+                                self.alert("Could not update RepriseOS", failure)
+                            } else {
+                                self.alert("RepriseOS updated", message ?? "vPod restarted.")
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        a.addAction(UIAlertAction(title: "Not Now", style: .cancel))
+        present(a, animated: true)
+    }
+
+    /// Sync the phone's Calendar (EventKit) into Calendars on the drive.
+    private func openCalendarSync() {
+        let c = VpodCalendarController(session: session, drive: session.drive) { [unowned self] in
+            self.boot()
+        }
+        calendars = c
+        c.presentSync(from: self)
+    }
+
+    /// Import a local .ics file into Calendars on the drive.
+    private func openCalendarImport() {
+        let c = VpodCalendarController(session: session, drive: session.drive) { [unowned self] in
+            self.boot()
+        }
+        calendars = c
+        c.presentImport(from: self)
     }
 
     private func alert(_ title: String, _ text: String) {

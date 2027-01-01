@@ -86,6 +86,12 @@ int vpod_ios_stop(void);
  * tree. Existing user files stay. Returns 0, or -1 on error or while a guest runs. */
 int vpod_ios_prepare_drive(const char *bundle_dir, const char *drive_dir, const char *body_name);
 
+/* Builds a RepriseOS body in-process from a release recipe, data blob and the
+ * decrypted iPod Classic 2.0.5 OS image. Returns 0 on success, -1 on any
+ * recipe, checksum or output check failure. Never terminates the app. */
+int vpod_ios_assemble(const char *recipe_path, const char *data_path,
+                      const char *osos_path, const char *out_path);
+
 /* Copies the audio files under src_dir into drive_dir and rebuilds its signed
  * iTunesDB. src_dir is left unchanged. Only while no guest runs. Blocks; call
  * off the main thread. Takes .mp3, .m4a, .m4b, .wav, .m4v and .mp4. Returns 0,
@@ -93,6 +99,23 @@ int vpod_ios_prepare_drive(const char *bundle_dir, const char *drive_dir, const 
  * or when src_dir holds audio in another format (aac, aif, aiff, flac, ogg,
  * opus); the supported files are imported even then. */
 int vpod_ios_import_tracks(const char *drive_dir, const char *src_dir);
+
+/* ---- Calendars (.ics) bridge: shared firmware/poc/vpod-calendar.c ---- */
+
+/* Start an iCalendar builder; NULL when out of memory. */
+void *vpod_ios_ics_begin(void);
+/* Add a VEVENT; start/end are UTC epoch seconds, all_day 1 writes DATE values. */
+int vpod_ios_ics_add(void *builder, const char *uid, const char *summary,
+                     const char *location, const char *description,
+                     long long start, long long end, int all_day);
+/* Validate and write builder to <drive_dir>/Calendars/<name>. Returns 0 or -1. */
+int vpod_ios_ics_save(void *builder, const char *drive_dir, const char *name);
+void vpod_ios_ics_free(void *builder);
+/* Validate and copy source_path into <drive_dir>/Calendars/<file>.ics. */
+int vpod_ios_calendar_import(const char *drive_dir, const char *source_path,
+                             char *saved_name, size_t saved_cap);
+/* Last calendar error sentence, or an empty string. */
+const char *vpod_ios_calendar_error(void);
 
 #ifdef __cplusplus
 }

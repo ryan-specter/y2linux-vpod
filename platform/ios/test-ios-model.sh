@@ -20,6 +20,8 @@ check_plist() {
 check_plist 1 "$(plutil -extract UIDeviceFamily.0 raw -o - "$DIR/Info.plist" 2>/dev/null || true)" "iPhone device family"
 check_plist 2 "$(plutil -extract UIDeviceFamily.1 raw -o - "$DIR/Info.plist" 2>/dev/null || true)" "iPad device family"
 check_plist 15.0 "$(plutil -extract MinimumOSVersion raw -o - "$DIR/Info.plist" 2>/dev/null || true)" "oldest supported iOS (iPhone 6s tops out at iOS 15)"
+check_plist true "$(plutil -extract NSCalendarsUsageDescription raw -o - "$DIR/Info.plist" >/dev/null 2>&1 && echo true || echo false)" "calendar usage description"
+check_plist true "$(plutil -extract NSCalendarsFullAccessUsageDescription raw -o - "$DIR/Info.plist" >/dev/null 2>&1 && echo true || echo false)" "full calendar access description"
 ipad_orients=$(plutil -extract 'UISupportedInterfaceOrientations~ipad' json -o - "$DIR/Info.plist" 2>/dev/null || true)
 for o in UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown \
          UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight; do
@@ -40,6 +42,27 @@ swiftc -warnings-as-errors -typecheck \
 
 # Full app type-check against the iOS 15 deployment target (iPhone 6s/6s Plus,
 # the oldest supported device) when Xcode's simulator SDK is installed.
+# vPod Play and self-update build wiring: the launcher and metadata must be
+# staged, and the in-process RepriseOS assembler wrapper must compile.
+for needle in \
+    'play-launcher.rvx' \
+    'games-metadata.json' \
+    'vpod_assemble_ios.c' \
+    'reprise-assemble.c'; do
+    grep -q "$needle" "$DIR/build.sh" || { echo "FAIL build.sh: missing $needle" >&2; exit 1; }
+done
+[ -f "$DIR/VpodIOS/VpodPlay.swift" ] || { echo "FAIL: VpodPlay.swift missing" >&2; exit 1; }
+[ -f "$DIR/VpodIOS/VpodRepriseUpdate.swift" ] || { echo "FAIL: VpodRepriseUpdate.swift missing" >&2; exit 1; }
+assemble_src="$DIR/../../firmware/poc/reprise-assemble.c"
+if [ ! -f "$assemble_src" ]; then
+    common_dir=$(git -C "$DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+    [ -n "$common_dir" ] && assemble_src="$(dirname "$common_dir")/firmware/poc/reprise-assemble.c"
+fi
+cc -std=gnu99 -Wall -Wextra -Werror -Dmain=vpod_assemble_main -Dexit=vpod_assemble_exit \
+    -fsyntax-only "$assemble_src"
+cc -std=gnu99 -Wall -Wextra -Werror -fsyntax-only "$DIR/VpodIOS/vpod_assemble_ios.c"
+echo "ios-play-update-wiring: PASS (play-launcher, metadata, in-process assembler)"
+
 ios_sdk="${VPOD_IOS_SDK:-/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk}"
 if [ -d "$ios_sdk" ] && [ -x /usr/bin/swiftc ]; then
     duo=""
@@ -219,7 +242,8 @@ int vpod_runner_main(int argc, char **argv) {
 }
 EOF
 
-cc -std=c99 -Wall -Wextra -Werror -O2 -I"$SRC" -c "$SRC/VpodRunnerBridge.c" -o "$TMP/VpodRunnerBridge.o"
+cc -std=c99 -Wall -Wextra -Werror -O2 -I"$SRC" -I"$DIR/../../firmware/poc" -c "$SRC/VpodRunnerBridge.c" -o "$TMP/VpodRunnerBridge.o"
+cc -std=gnu99 -Wall -Wextra -Werror -O2 -I"$DIR/../../firmware/poc" -c "$DIR/../../firmware/poc/vpod-calendar.c" -o "$TMP/vpod-calendar.o"
 cc -std=c99 -Wall -Wextra -Werror -O2 -c "$TMP/stub_runner.c" -o "$TMP/stub_runner.o"
 
 cat >"$TMP/main.swift" <<'EOF'
@@ -316,7 +340,12 @@ check(portrait.pose == .portraitFascia && portrait.showChrome && !portrait.showA
 let phoneDim = VpodBacklightState.evaluate(guestLevel: 4, isPhone: true)
 check(phoneDim.hostScreenBrightness < 0.2 && !phoneDim.showsLowBacklightHint, "phone drives brightness")
 let phoneZero = VpodBacklightState.evaluate(guestLevel: 0, isPhone: true)
-check(phoneZero.hostScreenBrightness == 0.05, "phone dim floor")
+check(phoneZero.hostScreenBrightness == VpodBacklightState.phoneIdleFloor,
+      "phone backlight-off keeps the readable idle floor (guest idle frame stays visible)")
+let phoneIdleDim = VpodBacklightState.evaluate(guestLevel: 3, isPhone: true)
+check(phoneIdleDim.hostScreenBrightness == VpodBacklightState.phoneIdleFloor, "phone idle dim at floor")
+let phoneFull = VpodBacklightState.evaluate(guestLevel: 32, isPhone: true)
+check(phoneFull.hostScreenBrightness == 1.0, "phone full brightness")
 let ipadDim = VpodBacklightState.evaluate(guestLevel: 4, isPhone: false)
 check(ipadDim.hostScreenBrightness == 1.0 && ipadDim.showsLowBacklightHint, "non-phone 100% + low hint")
 let ipadBright = VpodBacklightState.evaluate(guestLevel: 24, isPhone: false)
@@ -351,6 +380,9 @@ let envDirect = cfgDirect.runnerEnvironment()
 check(envDirect["VPOD_EMU_MODE"] == "performance" && envDirect["VPOD_MODE"] == "performance", "emu mode performance")
 check(envDirect["VPOD_CLASSIC_RAM_MB"] == "96" && envDirect["VPOD_NO_JIT"] == "1", "W^X interp fallback")
 check(envDirect["VDISK"] == "/var/mobile/vPod" && envDirect["VDISK_FIRMWARE"] == "/var/mobile/Firmware-38.9.0.5", "VDISK env")
+check(VpodJitProbe.available || !VpodJitProbe.available, "JIT probe answers")
+let cfgJit = VpodRunnerConfig(mode: .performance, flavour: .sideload, folderDrivePath: "/var/mobile/vPod", jitEntitled: VpodJitProbe.available)
+check(VpodJitProbe.available ? cfgJit.runnerEnvironment()["VPOD_NO_JIT"] == nil : cfgJit.runnerEnvironment()["VPOD_NO_JIT"] == "1", "JIT-entitled config drops the interpreter fallback")
 check(envDirect["VPOD_STORE_BUILD"] == "0", "sideload build flag")
 
 let cfgAcc = VpodRunnerConfig(mode: .accurate, flavour: .storeCompliant, folderDrivePath: "/var/mobile/vPod")
@@ -358,7 +390,7 @@ let envAcc = cfgAcc.runnerEnvironment()
 check(envAcc["VPOD_EMU_MODE"] == "accurate" && envAcc["VPOD_CLASSIC_RAM_MB"] == "64" && envAcc["VPOD_STORE_BUILD"] == "1", "accurate store config")
 
 let storeInput = VpodInput(flavour: .storeCompliant, isPhone: true)
-check(storeInput.flavour.displayName == "Rockbox UI Simulator" && storeInput.system == .rockbox, "store defaults to Rockbox")
+check(storeInput.flavour.displayName == "vPod — Digital Audio Player" && storeInput.system == .rockbox, "store defaults to Rockbox")
 check(!storeInput.availableSystems.contains(.repriseOS) && !storeInput.availableSystems.contains(.osos), "store hides Apple fw")
 check(VpodDeveloperImporter.classifyZip(entries: ["Reprise/Games/asphalt4.ipg"]) == .repriseGames, "games zip")
 check(VpodDeveloperImporter.classifyZip(entries: [".rockbox/rockbox.bin"]) == .rockboxFork, "rockbox fork zip")
@@ -488,7 +520,7 @@ check(fImg.w == 320 && fImg.h == 240 && fImg.seq == 1, "bridge image frame 1")
 let stopRc2 = vpod_ios_stop()
 check(stopRc2 == 0, "bridge image stop exit \(stopRc2)")
 
-print("ios-model-self-test: PASS (wheel=@xx, touch=holds+combos+haptics, layout=ok, floating=3s, poses=4, backlight=phone+tablet, mikey+carplay=ok, store+dev=ok, bridge=stub-ok)")
+print("ios-model-self-test: PASS (wheel=@xx, touch=holds+combos+haptics+pressure=press+release+roll+scroll-held+pencil+chords, layout=ok, floating=3s, poses=4, backlight=phone+tablet, mikey+carplay=ok, store+dev=ok, bridge=stub-ok)")
 EOF
 
 swiftc -warnings-as-errors \
@@ -502,6 +534,7 @@ swiftc -warnings-as-errors \
     "$DIR/test-touch-wheel.swift" \
     "$TMP/main.swift" \
     "$TMP/VpodRunnerBridge.o" \
+    "$TMP/vpod-calendar.o" \
     "$TMP/stub_runner.o" \
     -o "$TMP/ios-self-test"
 

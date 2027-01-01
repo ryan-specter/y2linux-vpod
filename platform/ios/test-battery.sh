@@ -79,8 +79,10 @@ int main(void) {
 }
 EOF
 
-cc -std=c99 -Wall -Wextra -Werror -O2 -I"$SRC" -c "$SRC/VpodRunnerBridge.c" -o "$TMP/VpodRunnerBridge.o"
+cal_src="$DIR/../../firmware/poc/vpod-calendar.c"
+cc -std=gnu99 -Wall -Wextra -Werror -O2 -I"$SRC" -I"$(dirname "$cal_src")" -c "$SRC/VpodRunnerBridge.c" -o "$TMP/VpodRunnerBridge.o"
 cc -std=c99 -Wall -Wextra -Werror -O2 -I"$SRC" -c "$TMP/stub_runner.c" -o "$TMP/stub_runner.o"
 cc -std=c99 -Wall -Wextra -Werror -O2 -I"$SRC" -c "$TMP/bridge_power.c" -o "$TMP/bridge_power.o"
-cc "$TMP/bridge_power.o" "$TMP/VpodRunnerBridge.o" "$TMP/stub_runner.o" -o "$TMP/bridge_power"
+cc -std=gnu99 -Wall -Wextra -Werror -O2 -c "$cal_src" -o "$TMP/vpod-calendar.o"
+cc "$TMP/bridge_power.o" "$TMP/VpodRunnerBridge.o" "$TMP/stub_runner.o" "$TMP/vpod-calendar.o" -o "$TMP/bridge_power"
 "$TMP/bridge_power"

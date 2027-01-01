@@ -105,11 +105,27 @@ Escape, and the platform back gesture or back button mean Menu/Back.
 - **iPhone Duo multi-pose:** iOS layout adapts across folded/unfolded poses.
   It reads the hinge from UIKit's reserved regions (iOS 27.1+), keeps the
   hinge clear, and puts the screen on one half and the wheel on the other.
-- **iPhone touch wheel (owner, 2026-12-30):** the iOS app offers the features
-  of macOS Trackpad Wheel Mode on the touch screen: absolute capacitive touch,
-  stepped and relative scrolling, holds, multi-finger button combos, and
-  Taptic Engine feedback for each step and click. It must feel good on every
-  iPhone size and in every iPhone Duo pose. See `platform/ios/README.md` on
+  The Duo's system back button and back swipe mean MENU/BACK where the system
+  allows it: the back action sends a Menu click without popping, the side
+  edges defer system gestures to the wheel's leading-edge swipe, and the
+  navigation bar (with its back button) is shown only where the system
+  presents a vertical bar.
+- **iPhone touch wheel (owner, 2026-12-30; Force Touch 16:40Z; chords
+  19:15Z/02:03Z):** the iOS app offers the features of macOS Trackpad Wheel
+  Mode on the touch screen: absolute capacitive touch, stepped and relative
+  scrolling, holds, multi-finger button combos, and Taptic Engine feedback for
+  each step and click. On Force Touch (3D Touch) iPhones, pressure presses and
+  releases the button under the finger (`UITouch.force` /
+  `maximumPossibleForce`, press 0.35 / release 0.20) with per-button press and
+  release haptics, buttons can be clicked while another is held, several
+  buttons can be down at once, rolling a pressed finger across the ring
+  clicks each button under it, and the ring keeps scrolling while a button is
+  held. Phones without Force Touch (and fingers on an iPad) use regular
+  multitouch: tap, rest-hold and simultaneous chord presses on the wheel
+  buttons; an Apple Pencil presses buttons with its own pressure. The iOS
+  deployment target is iOS 15 (oldest supported devices: iPhone 6s and 6s
+  Plus, iOS 15.8), with `#available` guards for newer APIs. The shared rules
+  are in `docs/PRESSURE-BUTTONS.md`; see `platform/ios/README.md` on
   `platform/ios`.
 - **Legacy Android:** support rooted Android as far back as the toolchain
   allows (Android 4.2+/2+ where viable alongside armv7 and arm64; NDK r26 floor

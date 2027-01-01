@@ -2,6 +2,7 @@
  * See VpodRunnerBridge.h for contract.
  */
 #include "VpodRunnerBridge.h"
+#include "../../../firmware/poc/vpod-calendar.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -803,4 +804,54 @@ int vpod_ios_import_tracks(const char *drive_dir, const char *src_dir) {
     (void)drive_dir; (void)src_dir;
     return -1;
 #endif
+}
+
+/* ---- Calendars (.ics) bridge ---- */
+
+static char vpod_calendar_err[256] = "";
+
+static void calendar_set_error(const char *msg) {
+    snprintf(vpod_calendar_err, sizeof vpod_calendar_err, "%s", msg ? msg : "");
+}
+
+const char *vpod_ios_calendar_error(void) {
+    return vpod_calendar_err;
+}
+
+void *vpod_ios_ics_begin(void) {
+    calendar_set_error("");
+    vpod_ics_t *b = vpod_ics_new();
+    if (!b) calendar_set_error("Not enough memory for the calendar.");
+    return (void *)b;
+}
+
+int vpod_ios_ics_add(void *builder, const char *uid, const char *summary,
+                     const char *location, const char *description,
+                     long long start, long long end, int all_day) {
+    if (!builder) return -1;
+    int rc = vpod_ics_add_event((vpod_ics_t *)builder, uid, summary, location, description,
+                                (time_t)start, (time_t)end, all_day);
+    if (rc != 0) calendar_set_error("Could not prepare the calendar.");
+    return rc;
+}
+
+int vpod_ios_ics_save(void *builder, const char *drive_dir, const char *name) {
+    if (!builder) return -1;
+    char err[256] = "";
+    int rc = vpod_ics_save((vpod_ics_t *)builder, drive_dir, name, err, sizeof err);
+    calendar_set_error(rc == 0 ? "" : err);
+    return rc;
+}
+
+void vpod_ios_ics_free(void *builder) {
+    vpod_ics_free((vpod_ics_t *)builder);
+}
+
+int vpod_ios_calendar_import(const char *drive_dir, const char *source_path,
+                             char *saved_name, size_t saved_cap) {
+    char err[256] = "";
+    int rc = vpod_calendar_import_file(drive_dir, source_path, saved_name, saved_cap,
+                                       err, sizeof err);
+    calendar_set_error(rc == 0 ? "" : err);
+    return rc;
 }

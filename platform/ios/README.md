@@ -2,8 +2,28 @@
 
 UIKit host for the shared Classic machine (`firmware/runner`). The runner lives
 inside the app process, because iOS apps cannot start child processes. The app
-targets iPhone and iPad (iOS 17 and later; `UIDeviceFamily` 1 and 2) and adapts
+targets iPhone and iPad (iOS 15 and later; `UIDeviceFamily` 1 and 2) and adapts
 to the poses of the foldable iPhone Duo.
+
+## Devices and deployment target
+
+- **Oldest supported device: iPhone 6s and iPhone 6s Plus** (iOS 15.8 is their
+  last release). The deployment target is iOS 15.0 (`build.sh` compiles
+  `arm64-apple-ios15.0-simulator`; `Info.plist` `MinimumOSVersion` 15.0).
+  iPhone 5s/6 (iOS 12) and older are out of range.
+- **3D Touch (Force Touch) iPhones:** iPhone 6s, 6s Plus, 7, 7 Plus, 8, 8 Plus,
+  X, XS and XS Max. `traitCollection.forceTouchCapability == .available` and
+  every touch reports `force` and `maximumPossibleForce` (about 6.67).
+- **No 3D Touch:** iPhone XR, 11 and later (Haptic Touch) report
+  `maximumPossibleForce == 0` and use the multitouch fallback below.
+- **iPad:** fingers are multitouch; an Apple Pencil touch reports `force` and
+  `maximumPossibleForce` (about 4.17) and presses wheel buttons.
+- **iPhone Duo** needs iOS 27.1 or later. Fold regions, the hinge interaction
+  and the vertical bar are read only when the SDK has them (`VPOD_DUO_SDK`) and
+  guarded with `#available(iOS 27.1, *)`; `registerForTraitChanges` (iOS 17+)
+  falls back to `traitCollectionDidChange` on iOS 15/16.
+- There is no signed device build yet; the simulator app is what `build.sh`
+  produces.
 
 ## Build and run
 
@@ -16,7 +36,6 @@ xcrun simctl launch booted org.vpod.classic.ios
 `sh build.sh host` builds the runner for macOS and stages firmware only.
 `VPOD_STORE_BUILD=1` stages only Rockbox and names the app "Rockbox UI Simulator".
 The iPhone Duo fold is read when the SDK is iOS 27.1 or later (Xcode 27.1+).
-There is no signed device build yet.
 
 ## Click Wheel
 
@@ -28,13 +47,13 @@ The touch wheel carries over the macOS Trackpad Wheel Mode.
 | 3.75° of rotation moves one 0..95 raw ring count, mapped to the 0..119 wire position by the exact 5/4 bijection, at most 6 steps per event, jumps of 90° or more ignored | Same (Stepped). Rockbox guests count four raw counts per row in their driver |
 | Two-finger scroll sends `q`/`e` | Relative feel sends `q`/`e`. Absolute feel sends the 1:1 position under the finger |
 | Entering the centre lifts the touch | Same |
-| Physical click | Tap clicks on release. Select uses the 250 ms `\n` click |
-| Press and hold | Rest a finger for 0.5 s to hold that button |
-| Press with several fingers holds the button under each | A second finger on the wheel holds the button under each finger. Each lifts separately |
+| Physical click | Force Touch: pressure presses the button under the finger (press byte + press haptic) and releasing pressure or lifting releases it (release byte + release haptic). Without Force Touch: tap clicks on release. Select tap uses the 250 ms `\n` click |
+| Press and hold | Pressure hold, or rest a finger for 0.5 s |
+| Press with several fingers holds the button under each | Each finger holds its own button (chords with regular multitouch; pressure presses with Force Touch). Each lifts separately |
 | Whole trackpad maps to the wheel | Click Wheel > Use Whole Area maps the whole wheel area |
-| `.alignment` tick per step | Core Haptics transient, intensity 0.45, sharpness 0.85 |
-| `.generic` thump on click | Transient 0.85 / 0.55; combos 1.0 / 0.4 |
-| Guest click event ticks | Ticks too, unless a local tick played in the last 0.25 s |
+| `.alignment` tick per step | Guest piezo click event ticks (Core Haptics), unless a host button haptic just played |
+| `.generic` thump on click | Force Touch: press 0.82-0.95 intensity / 0.50-0.58 sharpness per button, release 0.42 / 0.82 |
+| Guest click event ticks | Ticks too, unless a host button haptic played in the last 80 ms |
 | Release on cancel, focus loss, guest stop | Same, plus layout changes and the Hold switch |
 
 Off the wheel, a tap selects and a rest holds Select. A curved drag opens a
@@ -43,10 +62,77 @@ scrolling while held away from its start. A swipe in from the left edge is Menu.
 A hardware keyboard uses W/A/S/D, arrows, Enter, Space, Backspace, Escape and H.
 VoiceOver gets the same actions on the iPod screen.
 
-UIKit feedback generators stand in when Core Haptics cannot start. Ticks closer
-than 25 ms are merged.
+UIKit feedback generators stand in when Core Haptics cannot start: `.rigid` for
+a press, `.soft` for a release. Ticks closer than 20 ms are merged.
 
-## Layout
+## Force Touch pressure wheel
+
+The wheel is the Mac trackpad's Force Touch model on glass; the shared rules
+are in `docs/PRESSURE-BUTTONS.md`.
+
+- **Capability:** each touch carries `force` and `maximumPossibleForce`.
+  `maximumPossibleForce > 0` means the input reports pressure (3D Touch or
+  Apple Pencil); `traitCollection.forceTouchCapability == .available` also
+  turns on `pressureEnabled`, which makes fingers that land together stay
+  independent until one presses. Finger touches with `maximumPossibleForce == 0`
+  (Haptic Touch phones, iPad fingers) use the multitouch fallback.
+- **Scale and thresholds:** normalized `p = force / maximumPossibleForce`;
+  press at `p >= 0.35`, release at `p <= 0.20` (hysteresis between them).
+- **Per-button press and release:** the button under the finger (Select in the
+  centre, Menu/Next/Play/Pause/Previous around the ring) goes down on press
+  (`C`/`M`/`F`/`P`/`B`) with a press haptic and up on release
+  (`c`/`m`/`f`/`p`/`b`) with a release haptic. Lifting after a pressure click
+  never clicks twice.
+- **Multiple buttons and click-while-held:** every finger owns its button, so
+  two fingers can press two buttons, and a second finger can press, tap or
+  rest-hold a button while another is held.
+- **Rolling with pressure:** a pressed finger moving across sectors releases
+  the old button and presses the new one (haptics for both). The rotation
+  still turns the wheel.
+- **Scroll while a button is held:** the ring keeps scrolling while a button
+  is held; a second finger dragging the ring scrolls while the first holds
+  Select, Menu or another button.
+- **Light touch still works:** a touch that never reaches the press threshold
+  taps (click on release) or rests 0.5 s (hold).
+- **Guest clicker:** guest `FRAMEOUT_EVENT_CLICK` haptics still play for wheel
+  ticks; one within 80 ms of a host button haptic is skipped so the click is
+  not felt twice.
+
+## Multitouch fallback (no Force Touch)
+
+Phones without pressure use regular multitouch, like Android:
+
+- Tap a button to click it on release; rest a finger 0.5 s to hold it.
+- **Chord presses:** fingers landing together, or within the 0.5 s hold delay
+  of the first finger, press every button under them at once (Menu + Select,
+  Menu + Next, three fingers for three buttons). Each finger releases its own
+  button.
+- A finger landing after a button is held is independent: it scrolls the ring,
+  taps its button (click on release) or rests 0.5 s to hold a second button
+  into a chord.
+- Cancel, focus loss, a layout change, the Hold switch or a stopped guest
+  releases every held button without clicking.
+
+## Back button and back swipe
+
+The iPhone back gesture and the iPhone Duo's system back button mean
+MENU/BACK, where the system allows it:
+
+- **Back swipe:** a swipe in from the leading edge of the usable area is a
+  Menu click. `preferredScreenEdgesDeferringSystemGestures` returns
+  `[.bottom, .left, .right]`, so on iPhone Duo's inner display the side-edge
+  swipe reaches the wheel first instead of being taken by the system.
+- **System back button:** the host sits above a blank root view controller in
+  a `UINavigationController`. On iOS 16+ `navigationItem.backAction` replaces
+  the pop with a Menu click, so the back button never pops the host. The
+  navigation bar is shown only where the system presents a vertical bar
+  (`traitCollection.verticalBarEdge != .unspecified`, iOS 27.1+, iPhone Duo),
+  where the back button appears in that bar; ordinary phones and iPads keep
+  the bar hidden. The navigation controller's edge and content pop gestures
+  are disabled so a swipe can never pop the host.
+- **Keyboard:** Escape, Backspace and the Delete key also send Menu/Back.
+
+## Layout and iPhone Duo poses
 
 `VpodLayout` works from the safe area and UIKit's reserved regions, never from
 the device model.
@@ -54,12 +140,22 @@ the device model.
 - Tall windows stack the screen over the wheel. Wide windows put them side by side.
   This covers iPad portrait (stacked), iPad landscape (side by side), and iPad
   Split View and Stage Manager windows.
-- With a fold (`reservedRegions(kind: .division)`), the screen takes the left
-  or upper half and the wheel the right or lower half. The inactive fold counts
-  too, so folding halfway moves nothing. Nothing sits on the hinge.
+- With a fold (`reservedRegions(kind: .division, options: .includeInactive)`),
+  the screen takes the left or upper half and the wheel the right or lower
+  half. The inactive fold counts too, so folding halfway moves nothing. Nothing
+  sits on the hinge.
 - Occlusions such as a camera cut into the usable area.
 - A window too small for a 140 pt wheel shows only the screen and relies on
   gestures.
+- `UIHingeInteraction` (iOS 27.1+) asks for a fresh layout while the hinge
+  moves; reserved-region reads and the vertical-bar trait do the same, so
+  closed (cover), open (inner), book, tent, laptop and rotated poses all
+  relayout without restarting the guest. The floating wheel stays on the side
+  of the fold where the gesture began, and a fold change cancels touches
+  cleanly instead of clicking.
+- Where the system presents bars vertically (the Duo side bar), the
+  navigation bar is shown there with the back button (MENU/BACK) and the
+  layout works from the reduced safe area.
 
 ## Engine
 
@@ -104,9 +200,62 @@ unprotected songs from the Music library. Files dropped into
 `Documents/Import` are imported at the next start. `podium-library` runs
 in-process and signs the iTunesDB.
 
+## Calendars
+
+Controls has a **Calendars** menu with **Sync Calendar** and **Import .ics File**.
+
+- **Sync Calendar** asks for EventKit Calendar access
+  (`NSCalendarsUsageDescription` / `NSCalendarsFullAccessUsageDescription`),
+  reads events from the previous year through the next two years (up to 5000,
+  recurring occurrences expanded) and writes `Documents/Drive/Calendars/vPod.ics`
+  with the shared C helper in `firmware/poc/vpod-calendar.c`. The guest is
+  stopped while it writes and booted again afterwards.
+- **Import .ics File** picks a local `.ics` through the Files picker, validates
+  it with the same helper and copies it to `Documents/Drive/Calendars/<name>.ics`
+  under its sanitized name. Invalid or empty files are refused with an alert.
+
+The guest's iPod Classic Calendars app reads `Calendars/*.ics`. See
+`docs/CALENDARS.md`; `test-ios-model.sh` type-checks the UI, checks the
+Info.plist calendar usage keys and links the shared C calendar helper.
+
 Developer > Install Firmware Files accepts loose `reprise.bin`, `osos.bin`,
-`rockbox.bin`, `podbox.bin`, `rockpod.bin` and `Firmware-38.9.0.5`. Zip
-archives and game installs are not implemented.
+`rockbox.bin`, `podbox.bin`, `rockpod.bin` and `Firmware-38.9.0.5`. The direct
+build also bundles `reprise.bin`, `osos.bin`, the RepriseOS extension set,
+Rockbox, the game metadata and the Play Launcher; the store flavour (`VPOD_STORE_BUILD=1`)
+bundles only open-source Rockbox and uses the manual firmware/game importers.
+
+## vPod Play
+
+Controls has a **vPod Play > Game Shelf…** entry. The same RepriseOS guest and
+`play-launcher` extension the Mac, web and Android hosts use power it:
+
+- The shelf lists installed `Reprise/Games` bundles with their icon/artwork
+  (`iTunesArtwork`), name, version, developer/publisher, release date and
+description from `Manifest.plist`, `iTunesMetaData` and the bundled
+  `games-metadata.json` fallback.
+- **Add More Games…** opens one combined catalog of click-wheel and RepriseOS
+  homebrew games, with local unencrypted zip/`.ipg` import. Selecting a game
+  installs it if needed, stages the one-shot `play-launcher` request, stops
+the guest and boots RepriseOS straight into the game.
+- Store builds offer only local game file import and never online catalog or
+  update downloads.
+
+The guest runs in full-screen mode. Reopening **Game Shelf…** returns to the
+shelf; iOS does not receive an automatic game-exit event from the shared
+runner yet, so returning is manual.
+
+## Updates
+
+Controls > **Get More > Update RepriseOS & Extensions…** (direct builds only)
+fetches the latest RepriseOS release from the RepriseOS project, verifies
+`repriseos-classic.zip` against `SHA256SUMS`, checks every content-addressed
+blob, and builds the new `reprise.bin` on the phone from the release OS recipe
+with the shared in-process assembler (`firmware/poc/reprise-assemble.c`).
+The previous body is kept as `Firmware/reprise.bin.bak`; the release marker is
+written to `Reprise/reprise-version` and `Firmware/RepriseOS.version`. Installed
+extensions that are newer in the RepriseOS or vPod catalogs are refreshed from
+the vPod project repository. Store builds hide the action and refuse online
+downloads.
 
 Brightness changes made in the guest move the phone's brightness relative to
 where it was, since RepriseOS starts at level 3 of 32. The guest volume scales
@@ -114,10 +263,14 @@ the audio; the phone's own volume buttons keep their usual role.
 
 ## Files
 
-- `VpodIOS/VpodApp.swift`: app, scene, host view, Controls menu, import.
-- `VpodIOS/VpodTouchWheel.swift`: touch handling and layout, no UIKit.
+- `VpodIOS/VpodApp.swift`: app, scene (navigation controller with the blank
+  root, back action, deferred edge gestures), host view, pressure samples,
+  Controls menu, import.
+- `VpodIOS/VpodTouchWheel.swift`: touch handling, pressure buttons, chords and
+  layout, no UIKit.
 - `VpodIOS/VpodWheelArt.swift`, `VpodOverlayView.swift`: drawing.
-- `VpodIOS/VpodHaptics.swift`, `VpodSession.swift`: haptics, lifecycle, frames, audio.
+- `VpodIOS/VpodHaptics.swift`, `VpodSession.swift`: haptics (guest clicks and
+  per-button press/release), lifecycle, frames, audio.
 - `VpodIOS/VpodBattery.swift`: host battery to runner power file and charger flag.
 - `VpodIOS/VpodRunnerBridge.{h,c}`, `vpod-inproc.{h,c}`, `vpod-library.c`: C side.
 - `VpodIOS/VpodInput.swift`: key bytes, systems, modes, floating wheel state.
@@ -125,16 +278,42 @@ the audio; the phone's own volume buttons keep their usual role.
   `VpodRunnerConfig` are not used by the app.
 - `VpodIOS/VpodMediaSession.swift`: lock screen controls.
 - `VpodIOS/VpodCarPlayScene.swift`: CarPlay model. The app does not wire it up.
+- `VpodIOS/VpodCalendarSync.swift`: EventKit calendar sync and `.ics` import
+  controller for Controls > Calendars.
+- `VpodIOS/VpodGetMore.swift`: Get More catalog, local game/firmware zip
+  validation, download and install.
+- `VpodIOS/VpodPlay.swift`: vPod Play shelf, game metadata reader, combined
+  catalog and Play Launcher staging.
+- `VpodIOS/VpodRepriseUpdate.swift`, `vpod_assemble_ios.c`: RepriseOS build and
+extension self-update and the in-process OS recipe assembler glue.
+- `docs/PRESSURE-BUTTONS.md`: shared pressure-button contract (iOS, Apple
+  Pencil, Android/HarmonyOS stylus and digitizer plan).
 
 ## Tests and status
 
-- `./test-ios-model.sh`: unit tests for input, wheel, layout (iPhone, Duo and
-  iPad sizes), the Info.plist device families and orientations, and the bridge
-  against a stub runner.
-- `sh test-battery.sh`: host check of the battery mapping, power file writer
-  and bridge power environment setter.
+- `./test-ios-model.sh`: unit tests for input, wheel (capacitive, holds,
+  chords, pressure press/release/roll/scroll-while-held, Apple Pencil, edge
+  swipe from the safe-area edge), layout (iPhone, Duo and iPad sizes), the
+  Info.plist device families/orientations/`MinimumOSVersion` 15.0, the
+  build-script Play/update wiring, the in-process RepriseOS assembler wrapper
+  compile, and the bridge against a stub runner. When Xcode's simulator SDK is
+  installed it also type-checks every app source against
+  `arm64-apple-ios15.0-simulator` (with `-DVPOD_DUO_SDK` when the SDK has
+  `reservedRegions`).
+- `sh test-battery.sh`, `sh test-notices.sh`, `sh test-storage.sh`: host checks
+  of the battery mapping, notices and storage.
 - `sh test-ios-boot.sh`: boots RepriseOS, osos 2.0.5 and Rockbox in one macOS
   process through the bridge and writes frames to
   `docs/evidence/2026-12-30-ios-duo/`.
+- `sh build.sh`: builds `.build/vPod.app` for the iOS 15 simulator target.
 
-<!-- status -->
+Verified on this Mac (2027-01-01): `test-ios-model.sh` PASS, the iOS 15 app
+type-check PASS, `sh build.sh` built `.build/vPod.app` (`MinimumOSVersion`
+15.0, `LC_BUILD_VERSION minos 15.0 sdk 27.3`) with the Play Launcher and
+`games-metadata.json` inside `.app/firmware`, and the other host checks PASS.
+**Not verified:** pressure on a real 3D Touch iPhone or Apple Pencil (no such
+device attached; the model tests drive the same state machine), the app
+running in a simulator or phone (the owner's rule keeps iOS simulators off
+this Mac), live Play shelf/launcher/guest gameplay, and a live GitHub download
+or assembled RepriseOS body on a device. Automatic return from a game to the
+Play shelf awaits a game-exit event in the iOS runner bridge.

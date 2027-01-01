@@ -38,5 +38,7 @@
     <key>LSSupportsOpeningDocumentsInPlace</key><true/>
     <key>CADisableMinimumFrameDurationOnPhone</key><true/>
     <key>NSAppleMusicUsageDescription</key><string>vPod copies the songs you choose onto its iPod drive.</string>
+    <key>NSCalendarsUsageDescription</key><string>vPod reads your calendar to copy events to the iPod Calendars app.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>vPod reads your calendar to copy events to the iPod Calendars app.</string>
 </dict>
 </plist>

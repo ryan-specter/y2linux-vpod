@@ -36,4 +36,13 @@ check(fm.fileExists(atPath: pending.appendingPathComponent("b.mp3").path),
       "files outside the drive survive")
 check(try VpodStorage.startFresh(drive) == 0, "fresh on a bare drive removes nothing")
 
+// Drive-loss fail-soft: the Drive folder deleted in Files, then the app's
+// recreate sequence — the folder comes back empty and never holds ghosts.
+try fm.removeItem(at: drive)
+check(!fm.fileExists(atPath: drive.path), "deleted drive is gone")
+try fm.createDirectory(at: drive, withIntermediateDirectories: true)
+check(fm.fileExists(atPath: drive.path), "recreated drive is there")
+check(!VpodStorage.driveHasContent(drive), "recreated drive has no content")
+check(try VpodStorage.startFresh(drive) == 0, "fresh on the recreated drive removes nothing")
+
 print("ios-storage: PASS (content detection; fresh empties only the drive)")
