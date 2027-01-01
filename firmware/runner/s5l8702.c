@@ -2023,6 +2023,9 @@ __attribute__((weak)) void video_note_aac(const uint8_t *data, uint32_t len)
     (void)data; (void)len;
 }
 __attribute__((weak)) void video_note_vpu(void) { }
+/* Hosts that do not link video.c have no host decoder helper: the guest's
+ * VPU decodes the film itself. */
+__attribute__((weak)) int video_host_helper_available(void) { return 0; }
 /* Tests that link this file without vpu.c get a block that is always busy. */
 __attribute__((weak)) int vpu_submit(const struct vpu_job *job) { (void)job; return -1; }
 __attribute__((weak)) int vpu_finished(int *bad) { (void)bad; return 0; }
@@ -2030,17 +2033,23 @@ __attribute__((weak)) void vpu_abort(void) { }
 __attribute__((weak)) void hle_classic_volume_sync(uint32_t cb) { (void)cb; }
 __attribute__((weak)) int i2s_guest_playing(void) { return 0; }
 __attribute__((weak)) int i2s_volume_muted(void) { return 0; }
+/* Tests that link this file without frameout.c (test-aac-songs) get a silent
+ * state event; frameout.c supplies the strong symbol. */
+__attribute__((weak)) void frameout_state(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 
 /* The Iridium Video setting decides the film path: the default (alternative
  * on) has video.c play the film on the host into the guest's video plane,
  * under the guest's own OSD and controls. Only an explicit off setting (or
- * VPOD_VPU=1) lets the guest's own video block decode the film. */
+ * VPOD_VPU=1) lets the guest's own video block decode the film. A host with
+ * no podium-video helper has nothing to run the alternative path, so the
+ * guest's VPU decodes there. */
 int s5l8702_vpu_on(void) {
     static int on = -1;
     if (on < 0) {
         const char *mode = getenv("VPOD_EMU_MODE");
         if (mode && !strcmp(mode, "accurate")) on = 1;
-        else on = video_guest_vpu_requested(getenv("VPOD_VPU"));
+        else on = video_guest_vpu_auto(getenv("VPOD_VPU"), video_alt_enabled(),
+                                       video_host_helper_available());
     }
     return on;
 }
@@ -6279,13 +6288,36 @@ static uint32_t codec_rate(uint8_t v) {
  * the wrong Hz and the picture clock walks away from the audio. */
 static unsigned g_movie_hz;
 
+/* The rate of the stream the guest's DSP is decoding (0: none). The real
+ * codec clock follows the DSP's output — the film's AAC decodes at its own
+ * rate while CLKCTL2 keeps the music rate (measured) — so the I2S/DMA pacing
+ * and the host sink follow the decoded rate while that stream plays, and go
+ * back to the codec's rate when it ends. */
+static unsigned g_dsp_hz;
+
+/* The guest's DSP decoded a stream at hz; hz 0 ends it and restores the
+ * codec's rate. Game and SFX streams reach the DSP already mixed and arrive
+ * as PCM jobs, so they never call this. */
+void s5l8702_dsp_decoded_rate(unsigned hz) {
+    if (hz && (hz < 8000u || hz > 96000u)) return;
+    g_dsp_hz = hz;
+    uint32_t fs = hz;
+    if (!fs) fs = codec_rate(s5l.codec[0x05u]);
+    if (fs < 8000u || fs > 96000u) fs = 44100u;
+    if (fs == s5l.i2s_bytes_per_sec / 4u) return;
+    fprintf(stderr, "audio: output rate %u Hz (dsp decode)\n", fs);
+    s5l.i2s_bytes_per_sec = fs * 4u;
+    frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, fs);
+}
+
 /* The movie player sends its AAC frames to the DSP without changing CLKCTL2,
  * so while a host movie runs, pace the I2S/DMA and decode at the film's own
- * audio rate; back to the codec's rate when the movie stops. */
+ * audio rate; back to the codec's rate when the movie stops. A rate the
+ * guest's own DSP decode owns wins while it plays. */
 void s5l8702_set_movie_audio_rate(unsigned rate) {
     g_movie_hz = rate;
     uint32_t fs = rate;
-    if (!fs) fs = codec_rate(s5l.codec[0x05u]);
+    if (!fs) fs = g_dsp_hz ? g_dsp_hz : codec_rate(s5l.codec[0x05u]);
     if (fs < 8000u || fs > 96000u) fs = 44100u;
     if (fs == s5l.i2s_bytes_per_sec / 4u) return;
     fprintf(stderr, "audio: output rate %u Hz%s\n", fs, rate ? " (movie)" : "");
@@ -8281,6 +8313,9 @@ static void aac_reset(void);
 static void dsp_start(void) {
     mp3dec_init(&dsp.mp3);
     aac_reset();
+    /* A new DSP program ends the previous decode stream: the output rate is
+     * the codec's again until the first decoded frame says otherwise. */
+    s5l8702_dsp_decoded_rate(0);
     dsp.wr = 0;
     dsp.warned = 0;               /* one "no decoder" line per program, not per process */
     dsp.primed = 0;
@@ -8335,6 +8370,15 @@ static int aac_channels(const uint8_t *in, uint32_t n) {
  * The unit test takes the seam below on any host, ARM included, because it
  * links without the FAAD objects. Those objects are hard-float and the
  * Android build does not link them; it uses the system's decoder below. */
+#if !defined(S5L8702_TEST_AAC) && \
+    ((defined(__arm__) || defined(VPOD_HOST_FAAD)) || defined(VPOD_HOST_AUDIOTOOLBOX))
+static unsigned aac_index_hz(unsigned idx) {
+    static const unsigned hz[12] = { 96000u, 88200u, 64000u, 48000u, 44100u,
+                                     32000u, 24000u, 22050u, 16000u, 12000u,
+                                     11025u, 8000u };
+    return idx <= 11u ? hz[idx] : 44100u;
+}
+#endif
 #if ((defined(__arm__) && !defined(__ANDROID__)) || defined(VPOD_HOST_FAAD)) && !defined(S5L8702_TEST_AAC)
 #ifdef VPOD_HOST_FAAD
 #include <neaacdec.h>
@@ -8402,7 +8446,14 @@ static int aac_open(void) {
 #else
     NeAACDecGetCurrentConfiguration(g_aac)->dontUpSampleImplicitSBR = 1;
 #endif
-    if (NeAACDecInit2(g_aac, asc, 2u, &sr, &ch) == 0) return 1;
+    if (NeAACDecInit2(g_aac, asc, 2u, &sr, &ch) == 0) {
+        /* The I2S/DMA pacing and the host sink follow the decoded rate: a
+         * 48 kHz film's AAC drained through a 44.1 kHz pipe and played
+         * ~8.8 % slow (runner log 2026-12-30, decoder 48000, no rate event). */
+        s5l8702_dsp_decoded_rate(sr >= 8000u && sr <= 96000u ? (unsigned)sr
+                                                             : aac_index_hz(g_aac_rate));
+        return 1;
+    }
     aac_reset();
     return 0;
 }
@@ -8531,6 +8582,8 @@ static int aac_open(unsigned idx) {
     g_aac_rate = idx;
     g_aac_ch = 2;
     g_aac_out_hz = aac_hz[idx];
+    /* The I2S/DMA pacing and the host sink follow the decoded rate (Fix A). */
+    s5l8702_dsp_decoded_rate((unsigned)aac_hz[idx]);
     g_aac_pts = 0;
     g_aac_flight = 0;
     fprintf(stderr, "dsp: AAC decoder opened, %d Hz\n", (int)aac_hz[idx]);
@@ -8711,6 +8764,9 @@ static unsigned dsp_job(uint32_t posted) {
         int frames = mp3dec_decode_frame(&dsp.mp3, dsp.in, (int)(n + 4u), dsp.pcm, &info);
         ch = info.channels == 1 ? 1 : 2;
         song = dsp.in[3] >> 6 == 3 ? 1 : 2;
+        /* An MPEG stream decodes at its own rate; the I2S/host rate follows
+         * it, as it does for AAC (48 kHz MP3s played ~8.8 % slow before). */
+        if (info.hz) s5l8702_dsp_decoded_rate((unsigned)info.hz);
         if (frames <= 0) {
             /* A frame whose bit reservoir is not there yet (a stream's start, a seek)
              * decodes to nothing; it still covers its own length of time. */
