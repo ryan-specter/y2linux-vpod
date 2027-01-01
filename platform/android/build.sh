@@ -100,7 +100,7 @@ dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c
 disk_extent.c dock.c dram_backing.c frameout.c hle.c hostprof.c image_patch.c
 interp.c jit.c jobs.c machine.c main.c media.c privtrap.c pv.c rb_root.c
 s5l8702.c uartc.c usb_bridge_stub.c usb_bridge_dwc2.c usb_classic.c usb_role.c
-vcpu.c vdisk.c video.c"
+vcpu.c vdisk.c video.c vpu.c"
 
 build_abi() {
     abi="$1"
