@@ -71,6 +71,7 @@
 #include "podium-config.h"
 #include "podium-ui-font.h"
 #include "snapshot_guard.h"
+#include "vpod-folder-disk.h"
 #include "wedge_guard.h"
 
 #define SOURCE_WIDTH 320
@@ -261,7 +262,8 @@ static void mode_read(void)
  * 5.5G partition places every image 0x600 bytes early for that layout, so
  * retailOS cannot find its fonts in rsrc and restarts before the display. */
 #define DEFAULT_FIRMWARE "/data/podium/guest/firmware.bin"
-#define DEFAULT_DISK "/data/podium/disk"
+/* Fallback folder disk; the normal folder comes from vpod-folder-disk.h. */
+#define DEFAULT_DISK VPOD_INTERNAL_DISK_DEFAULT
 /* The vPod drive's path, written by S90conduit from "podium-drive path": the
  * card's vPod partition or the drive file. */
 #define VPOD_DRIVE_FILE "/run/podium-drive"
@@ -4863,7 +4865,10 @@ static int runner_start(struct runtime *runtime)
         logline("guest: %s (%s machine) image %s", g_os_name,
                 g_classic ? "Classic S5L8702" : "iPod Video PP5022", osos);
         const char *runner = getenv("PODIUM_RUNNER") ? getenv("PODIUM_RUNNER") : DEFAULT_RUNNER;
-        const char *folder_disk = getenv("PODIUM_DISK") ? getenv("PODIUM_DISK") : DEFAULT_DISK;
+        char folder_disk_buf[1024];
+        const char *folder_disk = vpod_pick_folder_disk(folder_disk_buf, sizeof folder_disk_buf);
+        if (folder_disk[0])
+            logline("storage: folder disk %s", folder_disk);
         char folder_db[4096] = "";
         /* The folder fallback builds a Video-style FAT volume. A Classic
          * firmware cannot read it and reaches the OS PANIC site, so no

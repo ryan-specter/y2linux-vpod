@@ -90,15 +90,20 @@ build_dyn() {
 # machine backends.
 echo "build-poc: firmware/.cache/poc/runner-y2"
 mkdir -p "$root/firmware/.cache/poc"
+# The runner is the hot host process on the Cortex-A7: LTO inlines the CPU /
+# memory / JIT helpers across translation units, and section GC drops unused
+# code from the static link. The executable format and entry point stay the
+# same as the default Cortex-A7 build.
+RUNNER_FLAGS="-flto=auto -ffunction-sections -fdata-sections"
 (cd "$root/firmware/runner" &&
-    "$CC" $ARCH -std=gnu99 $WARN -static -I. \
+    "$CC" $ARCH -std=gnu99 $WARN -static $RUNNER_FLAGS -I. \
         acc.c armemu.c cable.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c \
         dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c \
         disk_extent.c dock.c dram_backing.c frameout.c hle.c hostprof.c \
         image_patch.c interp.c jit.c machine.c main.c media.c privtrap.c \
         pv.c rb_root.c s5l8702.c uartc.c usb_bridge.c usb_bridge_dwc2.c usb_classic.c vcpu.c vdisk.c video.c \
         "$root"/firmware/runner/faad/*.o \
-        -lpthread -lm -Wl,-Ttext-segment=0x30000000 -Wl,-z,noseparate-code \
+        -lpthread -lm -Wl,--gc-sections -Wl,-Ttext-segment=0x30000000 -Wl,-z,noseparate-code \
         -o "$root/firmware/.cache/poc/runner-y2") || die "the runner failed to build"
 "$STRIP" "$root/firmware/.cache/poc/runner-y2"
 
