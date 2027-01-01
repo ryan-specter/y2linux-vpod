@@ -242,6 +242,45 @@ PY
 grep -q 'WARN' "$tmp/out" || { cat "$tmp/out"; fail "Play apk naming the iPod produced no warning"; }
 ok "Play Store apk naming the iPod passes with a warning"
 
+# An Alpine apk is a gzip tar (three concatenated gzip members), not a zip:
+# the checker must detect the format by content and read every member.
+python3 - "$tmp/alpine.apk" <<'PY2'
+import gzip, io, sys, tarfile
+out = sys.argv[1]
+def member(files):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for name, data in files.items():
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+    return gzip.compress(buf.getvalue())
+control = member({"\.SIGN.RSA.vpod": b"S" * 200, ".PKGINFO": b"pkgname = vpod\n"})
+data = {"usr/bin/vpod": b"V" * 600000,
+        "usr/share/vpod/reprise.bin": b"R" * 1200000,
+        "usr/share/vpod/osos.bin": b"O" * 1200000,
+        "usr/share/vpod/rockbox.bin": b"R" * 600000,
+        "usr/share/vpod/rockpod.bin": b"R" * 600000,
+        "usr/share/vpod/podbox.bin": b"R" * 600000,
+        "usr/share/vpod/catalog-clickwheel.tsv": b"clickwheel\tgame\t1\n" * 60,
+        "usr/share/vpod/Preferences.seed": b"P" * 100}
+for i in range(12):
+    data["usr/share/vpod/extensions/e%d.rvx" % i] = b"x" * 2000
+for g in ("2048", "bounce", "dice", "doom", "gravity-defied", "invadrox", "spacerocks"):
+    data["usr/share/vpod/games-reprise/%s.zip" % g] = b"z" * 2000
+with open(out, "wb") as f:
+    f.write(control)
+    f.write(member(data))
+PY2
+"$check" --target alpine-armv7 --variant direct --path "$tmp/alpine.apk" --json > "$tmp/j" ||
+    { cat "$tmp/j"; fail "Alpine multi-member apk was rejected"; }
+python3 - "$tmp/j" <<'PY2'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["ok"] and r["class"] == "self-installed", r
+PY2
+ok "Alpine multi-member apk is read by content and passes"
+
 # iOS: the App Store variant is a store build; AltStore and jailbreak
 # sideloads are self-installed builds.
 make_store "$tmp/ios/Store.app"

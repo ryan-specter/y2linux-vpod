@@ -490,8 +490,9 @@ def cmd_list(kind: str) -> int:
     for item in load_catalog():
         if want and want != "all" and item["kind"] != want:
             continue
-        # Store Play lists RepriseOS homebrew only; click-wheel is a local file.
-        if store_play and item["kind"] == "clickwheel":
+        # Store Play lists RepriseOS homebrew games only; click-wheel is a
+        # local file and extensions stay off in a store build.
+        if store_play and item["kind"] != "game":
             continue
         state = item_state(item, inst, stg, details)
         name = item["name"].replace("\t", " ")

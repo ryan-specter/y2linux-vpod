@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import gzip
+import io
 import json
 import os
 import plistlib
@@ -56,8 +58,46 @@ def matches(rel: str, pattern: str) -> bool:
     return False
 
 
+def _tar_entries(blob: bytes) -> list[tuple[str, int]] | None:
+    """Tar members from raw bytes, walking the concatenated archives by hand so
+    that a zero end-of-archive block in one member does not hide the next
+    (Alpine apk = signature tar + control tar + data tar in one gzip stream).
+    None when the bytes hold no tar header at all."""
+    out: list[tuple[str, int]] = []
+    off, n, seen = 0, len(blob), False
+    while off + 512 <= n:
+        hdr = blob[off:off + 512]
+        if hdr == b"\0" * 512:
+            off += 512
+            continue
+        try:
+            ti = tarfile.TarInfo.frombuf(hdr, "utf-8", "surrogateescape")
+        except (tarfile.TarError, ValueError):
+            off += 512
+            continue
+        seen = True
+        if ti.isfile():
+            out.append((natural(ti.name), ti.size))
+        off += 512 + ((ti.size + 511) // 512) * 512
+    return out if seen else None
+
+
+def _alpine_tar(path: Path) -> list[tuple[str, int]] | None:
+    """An Alpine apk is concatenated gzip members (signature, control, data);
+    read every member as one stream so the control member's end marker does
+    not hide the data member."""
+    try:
+        with gzip.open(path, "rb") as gz:
+            blob = gz.read()
+    except (OSError, EOFError):
+        return None
+    return _tar_entries(blob)
+
+
 def collect(path: Path) -> list[tuple[str, int]]:
-    """Every (path, size) inside a directory, zip/apk, or tar archive."""
+    """Every (path, size) inside a directory, zip or tar archive. The format
+    is detected from content, not the file name: an Alpine apk ends in .apk
+    but is a gzip tar, while Android apks are zips."""
     if path.is_dir():
         out: list[tuple[str, int]] = []
         for root, _dirs, files in os.walk(path):
@@ -69,14 +109,18 @@ def collect(path: Path) -> list[tuple[str, int]]:
                     continue
                 out.append((natural(str(full.relative_to(path))), size))
         return out
-    name = path.name.lower()
-    if name.endswith((".zip", ".apk", ".aar")):
+    if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as zf:
             return [(natural(i.filename), i.file_size) for i in zf.infolist() if not i.is_dir()]
-    if name.endswith((".tar", ".tar.gz", ".tgz", ".tar.xz")):
-        with tarfile.open(path) as tf:
-            return [(natural(m.name), m.size) for m in tf.getmembers() if m.isfile()]
-    raise SystemExit(f"{path}: not a directory, zip/apk or tar archive")
+    entries = _alpine_tar(path)
+    if entries is None:
+        try:
+            entries = _tar_entries(path.read_bytes())
+        except OSError:
+            entries = None
+    if entries is None:
+        raise SystemExit(f"{path}: not a directory, zip or tar archive")
+    return entries
 
 
 def check(policy: dict, target: str, variant: str, entries: list[tuple[str, int]],
@@ -234,18 +278,29 @@ def _read_small(rel: str, size: int) -> str | None:
     try:
         if path.is_dir():
             return (path / rel).read_text(encoding="utf-8", errors="replace")
-        if path.name.lower().endswith((".zip", ".apk", ".aar")):
+        if zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as zf:
                 for info in zf.infolist():
                     if natural(info.filename) == rel:
                         return zf.read(info).decode("utf-8", errors="replace")
             return None
-        with tarfile.open(path) as tf:
-            for m in tf.getmembers():
-                if m.isfile() and natural(m.name) == rel:
-                    f = tf.extractfile(m)
-                    return f.read().decode("utf-8", errors="replace") if f else None
-    except (OSError, KeyError, zipfile.BadZipFile, tarfile.TarError):
+        blob = None
+        with gzip.open(path, "rb") as gz:
+            blob = gz.read()
+        if blob is not None:
+            off, n = 0, len(blob)
+            while off + 512 <= n:
+                hdr = blob[off:off + 512]
+                try:
+                    ti = tarfile.TarInfo.frombuf(hdr, "utf-8", "surrogateescape")
+                except (tarfile.TarError, ValueError):
+                    off += 512
+                    continue
+                start = off + 512
+                if ti.isfile() and natural(ti.name) == rel:
+                    return blob[start:start + ti.size].decode("utf-8", errors="replace")
+                off = start + ((ti.size + 511) // 512) * 512
+    except (OSError, KeyError, EOFError, zipfile.BadZipFile, tarfile.TarError):
         return None
     return None
 
