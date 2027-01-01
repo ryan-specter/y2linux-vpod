@@ -576,6 +576,15 @@ static void read_meta(void) {
     }
 }
 
+/* 1 when this host has the podium-video helper the alternative film path
+ * spawns: $PODIUM_VIDEO, or the packaged /data/podium/bin/podium-video. A
+ * host without one lets the guest's own VPU decode the film instead. */
+int video_host_helper_available(void) {
+    const char *helper = getenv("PODIUM_VIDEO");
+    if (!helper || !*helper) helper = "/data/podium/bin/podium-video";
+    return access(helper, X_OK) == 0;
+}
+
 /* Start the decoder on the file the media named, at start_ms into the film. */
 static int decode_start_at(int start_ms) {
     g_started_pts_ms = start_ms > 0 ? start_ms : 0;
@@ -1022,6 +1031,21 @@ void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs) {
     video_poll();
 }
 
+void video_drain(void) {
+    if (g_fd < 0) return;
+    for (;;) {
+        if (g_in_len >= FRAME_HDR) {
+            take_frame();
+            if (g_hold_frame) break;
+        }
+        ssize_t n = read(g_fd, g_in + g_in_len,
+                         (size_t)MAX_W * MAX_H * 2 + FRAME_HDR - g_in_len);
+        if (n > 0) { g_in_len += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+}
+
 void video_poll(void) {
     if (g_pending) {
         /* the guest read a movie file after the select, or gave none in time */
@@ -1035,19 +1059,7 @@ void video_poll(void) {
         }
     }
     if (g_active && g_pid > 0 && (!g_duration || !g_audio_rate)) read_meta();
-    if (g_fd >= 0) {
-        for (;;) {
-            if (g_in_len >= FRAME_HDR) {
-                take_frame();
-                if (g_hold_frame) break;
-            }
-            ssize_t n = read(g_fd, g_in + g_in_len,
-                             (size_t)MAX_W * MAX_H * 2 + FRAME_HDR - g_in_len);
-            if (n > 0) { g_in_len += (size_t)n; continue; }
-            if (n < 0 && errno == EINTR) continue;
-            break;
-        }
-    }
+    video_drain();
     if (g_pid > 0) {
         int status;
         if (waitpid(g_pid, &status, WNOHANG) == g_pid) {
