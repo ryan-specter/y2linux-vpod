@@ -9,6 +9,7 @@ param(
     [string]$BuildType = "Release",
     [switch]$BuildRunner,
     [switch]$StoreBuild,
+    [switch]$WinUIShell,
     [switch]$SkipBundleCheck
 )
 
@@ -174,5 +175,22 @@ if (-not $SkipBundleCheck) {
     } elseif ($LASTEXITCODE -ne 0) {
         throw "tools/check-bundle.py failed for windows/$variantName ($zip)"
     }
+}
+# The WinUI 3 shell (platform/windows/winui): a real XAML front-end driving
+# vpod-engine.dll. Needs the .NET SDK with the Windows App SDK packages.
+if ($WinUIShell) {
+    $proj = Join-Path $here "winui\vPod.Windows.csproj"
+    $engineDll = Join-Path $out "vpod-engine.dll"
+    if (-not (Test-Path $engineDll)) {
+        $cand = Get-ChildItem -Path $out -Recurse -Filter "vpod-engine.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cand) { $engineDll = $cand.FullName }
+    }
+    if (Test-Path $engineDll) { Copy-Item -Force $engineDll (Join-Path $pkg "vpod-engine.dll") }
+    $dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
+    if (-not $dotnet) { throw "The WinUI shell needs the .NET SDK (dotnet). Install the .NET 8 SDK and the Windows App SDK workload." }
+    $pub = Join-Path $pkg "shell"
+    & $dotnet.Source publish $proj -c $BuildType -r win-x64 --self-contained false -p:WindowsAppSDKSelfContained=true -o $pub
+    if ($LASTEXITCODE -ne 0) { throw "WinUI shell publish failed" }
+    Write-Host "Published the WinUI 3 shell to $pub (vPod.Windows.exe)"
 }
 Write-Host "Built vPod Windows host ($variantName) in $out, staged $pkg and zipped $zip"

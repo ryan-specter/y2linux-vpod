@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>VPodWindows</RootNamespace>
+    <AssemblyName>vPod.Windows</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <UseWinUI>true</UseWinUI>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250205002" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.1742" />
+  </ItemGroup>
+
+  <!-- The engine DLL is built beside the Win32 host (CMake target vpod-engine)
+       and copied next to the XAML shell. -->
+  <ItemGroup>
+    <Content Include="..\vpod-engine.dll" Link="vpod-engine.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\vpod-engine.dll')" />
+    <Content Include="..\vpod-runner.exe" Link="vpod-runner.exe" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\vpod-runner.exe')" />
+    <Content Include="..\vpod-install-ctl.cmd" Link="vpod-install-ctl.cmd" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\vpod-install-ctl.cmd')" />
+    <Content Include="..\vpod-install-ctl.ps1" Link="vpod-install-ctl.ps1" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\vpod-install-ctl.ps1')" />
+    <Content Include="..\play-launcher.rvx" Link="play-launcher.rvx" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\play-launcher.rvx')" />
+  </ItemGroup>
+</Project>

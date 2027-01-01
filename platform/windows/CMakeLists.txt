@@ -45,6 +45,41 @@ target_link_libraries(vpod-win PRIVATE
     windowsapp
 )
 
+# Engine for the WinUI 3 shell (platform/windows/winui): the same runner,
+# audio, input and host services behind the C ABI in src/vpod_engine.h.
+add_library(vpod-engine SHARED
+    src/vpod_engine.c
+    src/vpod_input.c
+    src/vpod_gaming.c
+    src/vpod_media.c
+    src/vpod_play.c
+    src/vpod_smtc.c
+    src/vpod_forks.c
+    src/vpod_install.c
+    src/vpod_battery.c
+    src/vpod_extensions.c
+    src/vpod_sync.c
+    src/vpod_wasapi.c
+    src/vpod_win32_shim.c
+)
+target_include_directories(vpod-engine PRIVATE src ../../firmware/runner ../../firmware/poc)
+target_compile_definitions(vpod-engine PRIVATE
+    WIN32_LEAN_AND_MEAN
+    _WIN32_WINNT=0x0A00
+    _CRT_SECURE_NO_WARNINGS
+)
+target_link_libraries(vpod-engine PRIVATE
+    ole32
+    uuid
+    advapi32
+    user32
+    runtimeobject
+    windowsapp
+)
+if(MINGW)
+    target_link_libraries(vpod-engine PRIVATE m)
+endif()
+
 # Portable host tests (POSIX build machines: macOS/Linux). The same sources
 # cross-compile with MinGW for syntax and warning coverage.
 if(NOT WIN32)

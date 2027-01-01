@@ -6,6 +6,24 @@ shell — consuming
 the `IPF1`/`IPE1` frame stream over a Win32 named pipe, and rendering audio
 through WASAPI.
 
+## Front-ends: WinUI 3 shell (primary) and Win32 host (fallback)
+
+The flagship Windows front-end is the **WinUI 3 shell** in
+[`winui/`](winui/README.md) — `vPod.Windows.exe` (C#/XAML): a real
+Windows App SDK window with `DesktopAcrylicBackdrop` as the OS material, the
+iPod silhouette and floating toolbar built from standard WinUI controls
+(`ToggleButton`, `MenuFlyout`, `Slider`, `NavigationView` Quick Menu,
+`ListView` Play shelf, `ProgressBar` install card), WinUI animations and the
+guest's 320×240 frames drawn 2× nearest. It is a thin XAML front-end over
+`vpod-engine.dll`, the C engine added in `src/vpod_engine.c` (same runner,
+audio, input, Gaming Extras, SMTC, catalog and install services behind the C
+ABI in `src/vpod_engine.h`). Build it with `build.ps1 -WinUIShell`.
+
+The original **Win32/GDI host** (`vpod-win.exe`, built from `src/vpod_win.c`)
+remains as the fallback front-end and carries the same features; its material
+recipe is documented below. The engine is shared: both front-ends display the
+shared frames unmodified and send the shared key bytes.
+
 ## Window material (owner recipe, 2026-12-30 23:36Z)
 
 - **Windows 11 22H2+**: the DWM system acrylic backdrop
@@ -355,6 +373,13 @@ have been run on a Windows PC.
   (pick a folder or card, or use vPod's own folder under Music); the answer
   is persisted (`onboarded=1`) and the Quick Menu's **Storage Location…**
   stays available afterwards.
+- **WinUI 3 shell** — `winui/` + `src/vpod_engine.c/h`. A native XAML
+  front-end over the engine DLL: acrylic backdrop, floating toolbar, click
+  wheel, Play shelf, progress card, status strip and a `NavigationView` Quick
+  Menu with real WinUI controls on each capability page. Built/not compiled:
+  the engine DLL cross-compiles clean with MinGW and its 24 exports match the
+  C# P/Invoke list; the C#/XAML project could not be compiled on this Mac (no
+  .NET SDK / Windows App SDK) — see `winui/README.md`.
 - **Bundle policy** — `build.ps1` stages the full payload set (guest bodies,
   extensions, Rockbox and both fork bodies, catalog, preinstalled homebrew
   games, classic resource), zips the finished package (`direct` or `-StoreBuild`
@@ -461,3 +486,18 @@ Tests: `test-input.c`, `test-play.c`, `test-battery.c`, `test-gaming.c`,
   `gx.state`) and the media events (`FRAMEOUT_EVENT_TRACK` 9,
   `FRAMEOUT_EVENT_PLAYSTATE` 10, `$RUNNER_TMP/nowplaying`); a `windows/store`
   entry in `tools/bundle-policy.json`.
+
+
+## WinUI shell pass (2027-01-01, owner steer 18:43Z)
+
+- `src/vpod_engine.c/h`: the runner, frame/audio pipes, WASAPI output, key
+  bytes, Gaming Extras, SMTC, play shelf, catalog, install jobs and storage
+  behind a C ABI — built as `vpod-engine.dll` (24 exports). MinGW-w64
+  `-Wall -Wextra -Werror` PASS. Status struct layout verified from C
+  (`sizeof(VpodEngineStatus)=1240`, offsets checked against `VpodEngine.cs`).
+- `winui/`: WinUI 3 XAML shell (`vPod.Windows.csproj`, `App.xaml`,
+  `MainWindow.xaml(.cs)`, `VpodEngine.cs`, `app.manifest`). XAML/manifest/CSProj
+  are well-formed XML; the C# project is **not compiled here** (no Windows,
+  no .NET SDK) — `dotnet publish` on Windows is the first build.
+- The Win32 host `vpod-win.exe` stays as the fallback with the wave-1 parity
+  features intact (portable tests and MinGW builds still PASS).

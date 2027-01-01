@@ -4,21 +4,21 @@
   "branch": "platform/windows",
   "updated": "2027-01-01",
   "authoritative_doc": "docs/PARITY-CONTRACT.md",
-  "note": "Host-side status recorded by the wave-1 Windows lane. implemented = code + named portable test / MinGW cross-compile PASS; partial = host side done but blocked on a shared dependency or not measurable on this Mac (no Windows hardware).",
+  "note": "Host-side status recorded by the wave-1 Windows lane. implemented = code + named portable test / MinGW cross-compile PASS; partial = host side done but blocked on a shared dependency or not measurable on this Mac (no Windows hardware). A WinUI 3 XAML shell (winui/, over vpod-engine.dll) is the primary front-end; the Win32 host remains as fallback.",
   "capabilities": [
     {
       "id": "C01",
       "label": "Boot to guest frames",
       "status": "implemented",
       "reason": "Host boots the shared runner and renders IPF1 frames unmodified; portable tests + MinGW direct/store builds PASS (not run on Windows hardware here).",
-      "evidence": "platform/windows/src/vpod_win.c; platform/windows/test-input.c; platform/windows/test-play.c"
+      "evidence": "platform/windows/src/vpod_win.c; platform/windows/test-input.c; platform/windows/test-play.c; platform/windows/winui/ (WinUI 3 shell over vpod-engine.dll)"
     },
     {
       "id": "C02",
       "label": "Click-wheel input (scroll + 5 buttons)",
       "status": "implemented",
       "reason": "Capacitive wheel, 5 buttons, keyboard W/A/S/D/arrows/Enter/Space/Backspace and trackpad/mouse wheel modes; test-input PASS; MinGW build PASS.",
-      "evidence": "platform/windows/test-input.c; platform/windows/src/vpod_input.c"
+      "evidence": "platform/windows/test-input.c; platform/windows/src/vpod_input.c; platform/windows/winui/ (WinUI 3 shell over vpod-engine.dll)"
     },
     {
       "id": "C03",
@@ -95,14 +95,14 @@
       "label": "vPod Play shelf",
       "status": "implemented",
       "reason": "vPod Play shelf with art/metadata, Add More, Install from File, store gating; test-play PASS.",
-      "evidence": "platform/windows/src/vpod_play.c; platform/windows/test-play.c"
+      "evidence": "platform/windows/src/vpod_play.c; platform/windows/test-play.c; platform/windows/winui/ (WinUI 3 shell over vpod-engine.dll)"
     },
     {
       "id": "C14",
       "label": "vPod Play no-GUI launch + exit to menu",
       "status": "implemented",
       "reason": "Play shell does not paint the guest boot GUI until play-launcher reports launch; exit in the play-launcher status file stops the guest and returns to the shelf; Expose Full Firmware toggle (play_expose) persisted; test-play status helpers PASS.",
-      "evidence": "platform/windows/src/vpod_win.c; platform/windows/src/vpod_play.c; platform/windows/test-play.c"
+      "evidence": "platform/windows/src/vpod_win.c; platform/windows/src/vpod_play.c; platform/windows/test-play.c; platform/windows/winui/ (WinUI 3 shell over vpod-engine.dll)"
     },
     {
       "id": "C15",
