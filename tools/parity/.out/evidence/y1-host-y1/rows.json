@@ -1,0 +1,52 @@
+{
+  "boot": {
+    "status": "skip",
+    "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+    "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log"
+  },
+  "wheel": {
+    "status": "skip",
+    "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+    "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log"
+  },
+  "buttons": {
+    "status": "skip",
+    "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+    "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log"
+  },
+  "audio": {
+    "status": "skip",
+    "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+    "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log"
+  },
+  "video": {
+    "status": "skip",
+    "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+    "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log"
+  },
+  "video-seek": {
+    "status": "skip",
+    "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+    "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log"
+  },
+  "homebrew": {
+    "status": "skip",
+    "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+    "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log"
+  },
+  "games": {
+    "status": "skip",
+    "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+    "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log"
+  },
+  "fps": {
+    "status": "skip",
+    "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+    "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log"
+  },
+  "save-restore": {
+    "status": "skip",
+    "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+    "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log"
+  }
+}

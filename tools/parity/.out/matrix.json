@@ -1,0 +1,951 @@
+{
+  "schema": "org.vpod.parity-matrix/v1",
+  "generated_at": "2027-01-01T04:10:56Z",
+  "hosts": [
+    "macos",
+    "linux",
+    "windows",
+    "android",
+    "ios",
+    "iridium-y2",
+    "y2reborn-sdk",
+    "y1"
+  ],
+  "rows": [
+    {
+      "id": "boot",
+      "label": "Boot"
+    },
+    {
+      "id": "wheel",
+      "label": "Click wheel"
+    },
+    {
+      "id": "buttons",
+      "label": "Buttons"
+    },
+    {
+      "id": "audio",
+      "label": "Audio playback"
+    },
+    {
+      "id": "video",
+      "label": "Video playback"
+    },
+    {
+      "id": "video-seek",
+      "label": "Video seeking"
+    },
+    {
+      "id": "homebrew",
+      "label": "RepriseOS homebrew gameplay"
+    },
+    {
+      "id": "games",
+      "label": "Click-wheel games"
+    },
+    {
+      "id": "fps",
+      "label": "High FPS"
+    },
+    {
+      "id": "save-restore",
+      "label": "Save/restore"
+    }
+  ],
+  "options": {
+    "command": "tools/parity/run",
+    "hosts": [
+      "macos",
+      "linux",
+      "windows",
+      "android",
+      "ios",
+      "iridium-y2",
+      "y2reborn-sdk",
+      "y1"
+    ],
+    "checks": [
+      "macos-host",
+      "shared-runner",
+      "linux-host",
+      "windows-host",
+      "android-host",
+      "ios-host",
+      "iridium-y2-host",
+      "y2reborn-sdk-host",
+      "y1-host"
+    ],
+    "quick": false,
+    "no_build": false,
+    "timeout": 1800.0,
+    "out": "tools/parity/.out"
+  },
+  "matrix": {
+    "boot": {
+      "macos": {
+        "status": "fail",
+        "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-classic-ui.log",
+        "detail": "shared-runner: test-classic-ui: fail (exit status 1)",
+        "checks": [
+          "shared-runner"
+        ]
+      },
+      "linux": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "windows": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "checks": [
+          "windows-host"
+        ]
+      },
+      "android": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "ios": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/ios-host-ios/summary.log",
+        "detail": "ios-host: test-ios-boot.sh is not present on the platform/ios branch checkout (uncommitted in another lane's worktree .cache/wt-ios)",
+        "checks": [
+          "ios-host"
+        ]
+      },
+      "iridium-y2": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y2reborn-sdk": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y1": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "checks": [
+          "y1-host"
+        ]
+      }
+    },
+    "wheel": {
+      "macos": {
+        "status": "pass",
+        "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-wheel-pad.log",
+        "detail": "macos-host: macOS host suite step 8 (trackpad wheel / touch wheel) passed before a later failure; shared-runner: test-wheel-pad: pass",
+        "checks": [
+          "macos-host",
+          "shared-runner"
+        ]
+      },
+      "linux": {
+        "status": "pass",
+        "evidence": "tools/parity/.out/evidence/linux-host-linux/linux-host.log",
+        "detail": "linux-host: linux host self-test PASS: absolute capacitive wheel positions (0/30/60/90) + trackpad virtual wheel (host side)",
+        "checks": [
+          "linux-host"
+        ]
+      },
+      "windows": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "checks": [
+          "windows-host"
+        ]
+      },
+      "android": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/android-host-android/summary.log",
+        "detail": "android-host: test-wheel-input.sh is not present on the platform/android branch checkout (uncommitted in another lane's worktree .cache/wt-android)",
+        "checks": [
+          "android-host"
+        ]
+      },
+      "ios": {
+        "status": "pass",
+        "evidence": "tools/parity/.out/evidence/ios-host-ios/test-ios-model.log",
+        "detail": "ios-host: test-ios-model PASS: capacitive wheel model, @xx bytes, lift/reposition, floating overlay (host side)",
+        "checks": [
+          "ios-host"
+        ]
+      },
+      "iridium-y2": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y2reborn-sdk": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y1": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "checks": [
+          "y1-host"
+        ]
+      }
+    },
+    "buttons": {
+      "macos": {
+        "status": "pass",
+        "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log",
+        "detail": "macos-host: macOS host suite step 8 (multi-finger button combos) passed before a later failure",
+        "checks": [
+          "macos-host"
+        ]
+      },
+      "linux": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "windows": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "checks": [
+          "windows-host"
+        ]
+      },
+      "android": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "ios": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "iridium-y2": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y2reborn-sdk": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y1": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "checks": [
+          "y1-host"
+        ]
+      }
+    },
+    "audio": {
+      "macos": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "linux": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "windows": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "checks": [
+          "windows-host"
+        ]
+      },
+      "android": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "ios": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "iridium-y2": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y2reborn-sdk": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y1": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "checks": [
+          "y1-host"
+        ]
+      }
+    },
+    "video": {
+      "macos": {
+        "status": "fail",
+        "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-yuv.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-mode.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-find.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-pace.log",
+        "detail": "shared-runner: test-video-yuv=pass; test-video-mode=pass; test-video-find=fail; test-video-pace=pass",
+        "checks": [
+          "shared-runner"
+        ]
+      },
+      "linux": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "windows": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "checks": [
+          "windows-host"
+        ]
+      },
+      "android": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "ios": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "iridium-y2": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y2reborn-sdk": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y1": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "checks": [
+          "y1-host"
+        ]
+      }
+    },
+    "video-seek": {
+      "macos": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "linux": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "windows": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "checks": [
+          "windows-host"
+        ]
+      },
+      "android": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "ios": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "iridium-y2": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y2reborn-sdk": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y1": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "checks": [
+          "y1-host"
+        ]
+      }
+    },
+    "homebrew": {
+      "macos": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "linux": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "windows": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "checks": [
+          "windows-host"
+        ]
+      },
+      "android": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "ios": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "iridium-y2": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y2reborn-sdk": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y1": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "checks": [
+          "y1-host"
+        ]
+      }
+    },
+    "games": {
+      "macos": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "linux": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "windows": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "checks": [
+          "windows-host"
+        ]
+      },
+      "android": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "ios": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "iridium-y2": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y2reborn-sdk": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y1": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "checks": [
+          "y1-host"
+        ]
+      }
+    },
+    "fps": {
+      "macos": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "linux": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "windows": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "checks": [
+          "windows-host"
+        ]
+      },
+      "android": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "ios": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "iridium-y2": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y2reborn-sdk": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y1": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "checks": [
+          "y1-host"
+        ]
+      }
+    },
+    "save-restore": {
+      "macos": {
+        "status": "fail",
+        "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-snapshot-guard.log",
+        "detail": "shared-runner: test-snapshot-guard: fail (exit status 1)",
+        "checks": [
+          "shared-runner"
+        ]
+      },
+      "linux": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "windows": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+        "detail": "windows-host: Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+        "checks": [
+          "windows-host"
+        ]
+      },
+      "android": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "ios": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "iridium-y2": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y2reborn-sdk": {
+        "status": "not-run",
+        "evidence": "",
+        "detail": "no check reported this row for this host in this run",
+        "checks": []
+      },
+      "y1": {
+        "status": "skip",
+        "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+        "detail": "y1-host: no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+        "checks": [
+          "y1-host"
+        ]
+      }
+    }
+  },
+  "checks": [
+    {
+      "check": "macos-host",
+      "host": "macos",
+      "kind": "host",
+      "status": "fail",
+      "detail": "test-macos-host.sh exit 1: 12. Checking the toolbar firmware-name drag handle (click vs drag)... error: input file '/Users/ryan/Documents/GitHub/vpod-port/platform/macos/Sources/VpodMac/VpodPlay.swift' was modified during the build error: input file '/Users/ryan/Documents/GitHub/vpod-port/platform/macos/Sources/VpodMac/VpodPlay.swift' was modified during the build ",
+      "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log",
+      "at": "2027-01-01T04:09:59Z",
+      "exit": 1,
+      "duration_s": 136.093,
+      "log": "tools/parity/.out/logs/macos-host-macos.log",
+      "rows": {
+        "wheel": {
+          "status": "pass",
+          "detail": "macOS host suite step 8 (trackpad wheel / touch wheel) passed before a later failure",
+          "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log",
+          "check": "macos-host"
+        },
+        "buttons": {
+          "status": "pass",
+          "detail": "macOS host suite step 8 (multi-finger button combos) passed before a later failure",
+          "evidence": "tools/parity/.out/evidence/macos-host-macos/test-macos-host.log",
+          "check": "macos-host"
+        }
+      }
+    },
+    {
+      "check": "shared-runner",
+      "host": "macos",
+      "kind": "host",
+      "status": "fail",
+      "detail": "tools/test-all exit 1 (failed: test-classic-ui, test-snapshot-guard, test-video-find)",
+      "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all.json",
+      "at": "2027-01-01T04:10:11Z",
+      "exit": 1,
+      "duration_s": 11.776,
+      "log": "tools/parity/.out/logs/shared-runner-macos.log",
+      "rows": {
+        "boot": {
+          "status": "fail",
+          "detail": "test-classic-ui: fail (exit status 1)",
+          "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-classic-ui.log",
+          "check": "shared-runner"
+        },
+        "save-restore": {
+          "status": "fail",
+          "detail": "test-snapshot-guard: fail (exit status 1)",
+          "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-snapshot-guard.log",
+          "check": "shared-runner"
+        },
+        "wheel": {
+          "status": "pass",
+          "detail": "test-wheel-pad: pass",
+          "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-wheel-pad.log",
+          "check": "shared-runner"
+        },
+        "video": {
+          "status": "fail",
+          "detail": "test-video-yuv=pass; test-video-mode=pass; test-video-find=fail; test-video-pace=pass",
+          "evidence": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-yuv.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-mode.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-find.log, tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-040959/test-video-pace.log",
+          "check": "shared-runner"
+        }
+      }
+    },
+    {
+      "check": "linux-host",
+      "host": "linux",
+      "kind": "host",
+      "status": "pass",
+      "detail": "platform/linux make test PASS (host self-test)",
+      "evidence": "tools/parity/.out/evidence/linux-host-linux/linux-host.log",
+      "at": "2027-01-01T04:10:11Z",
+      "exit": 0,
+      "duration_s": 0.285,
+      "log": "tools/parity/.out/logs/linux-host-linux.log",
+      "rows": {
+        "wheel": {
+          "status": "pass",
+          "detail": "linux host self-test PASS: absolute capacitive wheel positions (0/30/60/90) + trackpad virtual wheel (host side)",
+          "evidence": "tools/parity/.out/evidence/linux-host-linux/linux-host.log",
+          "check": "linux-host"
+        }
+      }
+    },
+    {
+      "check": "windows-host",
+      "host": "windows",
+      "kind": "host",
+      "status": "pass",
+      "detail": "Windows host cross-build PASS: Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store); no runtime run (no Windows host/Wine); portable test sources absent on branch",
+      "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+      "at": "2027-01-01T04:10:16Z",
+      "exit": 0,
+      "duration_s": 5.399,
+      "log": "tools/parity/.out/logs/windows-host-windows.log",
+      "rows": {
+        "boot": {
+          "status": "skip",
+          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+          "check": "windows-host"
+        },
+        "wheel": {
+          "status": "skip",
+          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+          "check": "windows-host"
+        },
+        "buttons": {
+          "status": "skip",
+          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+          "check": "windows-host"
+        },
+        "audio": {
+          "status": "skip",
+          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+          "check": "windows-host"
+        },
+        "video": {
+          "status": "skip",
+          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+          "check": "windows-host"
+        },
+        "video-seek": {
+          "status": "skip",
+          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+          "check": "windows-host"
+        },
+        "homebrew": {
+          "status": "skip",
+          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+          "check": "windows-host"
+        },
+        "games": {
+          "status": "skip",
+          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+          "check": "windows-host"
+        },
+        "fps": {
+          "status": "skip",
+          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+          "check": "windows-host"
+        },
+        "save-restore": {
+          "status": "skip",
+          "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+          "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log",
+          "check": "windows-host"
+        }
+      }
+    },
+    {
+      "check": "android-host",
+      "host": "android",
+      "kind": "host",
+      "status": "pass",
+      "detail": "Android host check PASS: 1 javac/build step(s); APK build: pass; missing on branch: test-wheel-input.sh test-systems.sh test-battery.sh test-drive-setup.sh test-notices.sh",
+      "evidence": "tools/parity/.out/evidence/android-host-android/summary.log",
+      "at": "2027-01-01T04:10:50Z",
+      "exit": 0,
+      "duration_s": 33.921,
+      "log": "tools/parity/.out/logs/android-host-android.log",
+      "rows": {
+        "wheel": {
+          "status": "skip",
+          "detail": "test-wheel-input.sh is not present on the platform/android branch checkout (uncommitted in another lane's worktree .cache/wt-android)",
+          "evidence": "tools/parity/.out/evidence/android-host-android/summary.log",
+          "check": "android-host"
+        }
+      }
+    },
+    {
+      "check": "ios-host",
+      "host": "ios",
+      "kind": "host",
+      "status": "skip",
+      "detail": "platform/ios branch checkout lacks build.sh test-battery.sh test-notices.sh test-storage.sh build.sh test-ios-boot.sh (uncommitted in another lane's worktree .cache/wt-ios); 1 test step(s) ran",
+      "evidence": "tools/parity/.out/evidence/ios-host-ios/summary.log",
+      "at": "2027-01-01T04:10:55Z",
+      "exit": 0,
+      "duration_s": 4.767,
+      "log": "tools/parity/.out/logs/ios-host-ios.log",
+      "rows": {
+        "wheel": {
+          "status": "pass",
+          "detail": "test-ios-model PASS: capacitive wheel model, @xx bytes, lift/reposition, floating overlay (host side)",
+          "evidence": "tools/parity/.out/evidence/ios-host-ios/test-ios-model.log",
+          "check": "ios-host"
+        },
+        "boot": {
+          "status": "skip",
+          "detail": "test-ios-boot.sh is not present on the platform/ios branch checkout (uncommitted in another lane's worktree .cache/wt-ios)",
+          "evidence": "tools/parity/.out/evidence/ios-host-ios/summary.log",
+          "check": "ios-host"
+        }
+      }
+    },
+    {
+      "check": "iridium-y2-host",
+      "host": "iridium-y2",
+      "kind": "host",
+      "status": "pass",
+      "detail": "test-iridium-contract.sh PASS (host contract only; no Y2 device attached, feature rows need device checks)",
+      "evidence": "tools/parity/.out/evidence/iridium-y2-host-iridium-y2/test-iridium-contract.log",
+      "at": "2027-01-01T04:10:55Z",
+      "exit": 0,
+      "duration_s": 0.13,
+      "log": "tools/parity/.out/logs/iridium-y2-host-iridium-y2.log",
+      "rows": {}
+    },
+    {
+      "check": "y2reborn-sdk-host",
+      "host": "y2reborn-sdk",
+      "kind": "host",
+      "status": "pass",
+      "detail": "test-y2reborn-sdk.sh PASS (SDK package/contract only; no device attached, feature rows need device checks)",
+      "evidence": "tools/parity/.out/evidence/y2reborn-sdk-host-y2reborn-sdk/test-y2reborn-sdk.log",
+      "at": "2027-01-01T04:10:56Z",
+      "exit": 0,
+      "duration_s": 0.281,
+      "log": "tools/parity/.out/logs/y2reborn-sdk-host-y2reborn-sdk.log",
+      "rows": {}
+    },
+    {
+      "check": "y1-host",
+      "host": "y1",
+      "kind": "host",
+      "status": "skip",
+      "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+      "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+      "at": "2027-01-01T04:10:56Z",
+      "exit": 0,
+      "duration_s": 0.115,
+      "log": "tools/parity/.out/logs/y1-host-y1.log",
+      "rows": {
+        "boot": {
+          "status": "skip",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+          "check": "y1-host"
+        },
+        "wheel": {
+          "status": "skip",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+          "check": "y1-host"
+        },
+        "buttons": {
+          "status": "skip",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+          "check": "y1-host"
+        },
+        "audio": {
+          "status": "skip",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+          "check": "y1-host"
+        },
+        "video": {
+          "status": "skip",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+          "check": "y1-host"
+        },
+        "video-seek": {
+          "status": "skip",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+          "check": "y1-host"
+        },
+        "homebrew": {
+          "status": "skip",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+          "check": "y1-host"
+        },
+        "games": {
+          "status": "skip",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+          "check": "y1-host"
+        },
+        "fps": {
+          "status": "skip",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+          "check": "y1-host"
+        },
+        "save-restore": {
+          "status": "skip",
+          "detail": "no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane",
+          "evidence": "tools/parity/.out/evidence/y1-host-y1/y1-host.log",
+          "check": "y1-host"
+        }
+      }
+    }
+  ]
+}

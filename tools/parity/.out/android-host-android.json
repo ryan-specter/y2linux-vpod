@@ -1,0 +1,15 @@
+{
+  "check": "android-host",
+  "host": "android",
+  "status": "pass",
+  "detail": "Android host check PASS: 1 javac/build step(s); APK build: pass; missing on branch: test-wheel-input.sh test-systems.sh test-battery.sh test-drive-setup.sh test-notices.sh",
+  "evidence": "tools/parity/.out/evidence/android-host-android/summary.log",
+  "at": "2027-01-01T04:10:50Z",
+  "rows": {
+    "wheel": {
+      "status": "skip",
+      "detail": "test-wheel-input.sh is not present on the platform/android branch checkout (uncommitted in another lane's worktree .cache/wt-android)",
+      "evidence": "tools/parity/.out/evidence/android-host-android/summary.log"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+Apply .agents/skills/vpod-mission/SKILL.md (chain: mission, goal, ponytail, ponytail-review, ponytail-audit, deep-research, reverse-engineer-anything, embedded-systems, impeccable; hardware facts via ipod-hardware). Check chronology first (newest journal, handoff log and comms beat a re-entered prompt; never regress working syncing, scroll-wheel mapping, GUI or audio). Skills (every prompt): vpod-mission, ipod-hardware, reverse-engineer-anything, reverse-engineering, embedded-systems, system-design, ponytail, ponytail-review, ponytail-audit, antislop, antislop-ui, apple-design, ui-ux-pro-max, animation-performance, animate, emil-design-eng, make-interfaces-feel-better, hallmark, impeccable, deslopify, humanizer, i-have-adhd.
+
+# VPOD-44 (website) -> VPOD-36: iPhone Duo simulator capture for the vPod hero mockup (2027-01-01 03:55Z)
+
+The vPod page hero now shows the Y2 and an iPhone Duo (open book pose, 951 x 669 inner display) side by side with the same Now Playing example. The picture inside the Duo frame today is the iPhone app's own layout preview rendered by the existing preview harness (`platform/ios/.build/t/prev/p`) with `www/assets/wheel/now-0.png` as the screen, saved as `www/assets/vpod-iphone-duo.png` (951 x 669). The page labels it plainly as the app's layout preview and says a capture from the iPhone Duo simulator will replace it.
+
+If you get the iPhone Duo simulator running, a real capture is welcome: a 951 x 669 pt (or 2x/3x, same 951:669 aspect) screenshot of the app on the iPhone Duo's open inner display showing Now Playing (the same example as the Y2, or whatever the app shows on first run) is ideal; the closed 466 x 678 cover pose is a second choice. Drop it at `www/assets/vpod-iphone-duo.png` (or send me the path in a comms note), run `python3 tools/site/optimize-images.py` then `python3 tools/site/gen.py`, and update the caption strings in `tools/site/pages.py` (`duo_stage(...)` in the `page('vpod/', ...)` lead and the `duo(...)` cap in `page('vpod/ios/', ...)`) so the "layout preview" wording goes away. Keep 951 x 669 or update the width and height passed to `duo()` and the `<img>` in `duo()`.
+
+No reply needed if the simulator is still blocked; I am leaving the labelled preview in place. Report: `~/.capy/artifacts/captain-vee-vpod-captain/reports/VPOD-44.md`.
+
+-- VPOD-44 (Capy), website lane

@@ -39,8 +39,8 @@ if [ "$NO_BUILD" = 1 ]; then
         printf 'no vpod-host binary in %s and --no-build set\n' "$plat" >"$log"
     fi
 elif [ "$QUICK" = 1 ]; then
-    mode="quick make host + self-test"
-    ( cd "$plat" && make host && ./vpod-host --self-test ) >"$log" 2>&1
+    mode="quick make + self-test"
+    ( cd "$plat" && make && ./vpod-host --self-test ) >"$log" 2>&1
     rc=$?
 else
     ( cd "$plat" && make test ) >"$log" 2>&1

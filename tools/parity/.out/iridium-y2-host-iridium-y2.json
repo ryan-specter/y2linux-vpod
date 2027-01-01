@@ -1,0 +1,8 @@
+{
+  "check": "iridium-y2-host",
+  "host": "iridium-y2",
+  "status": "pass",
+  "detail": "test-iridium-contract.sh PASS (host contract only; no Y2 device attached, feature rows need device checks)",
+  "evidence": "tools/parity/.out/evidence/iridium-y2-host-iridium-y2/test-iridium-contract.log",
+  "at": "2027-01-01T04:10:55Z"
+}
