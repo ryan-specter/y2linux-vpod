@@ -1,6 +1,6 @@
 {
   "schema": 3,
-  "description": "Firmware bundling policy (docs/BUNDLING.md). Every build carries the same firmware payload set. A self-installed target boots RepriseOS by default; a store variant boots Rockbox 4.0 stable (with its forks) by default, ships the payloads undisclosed, and reveals the RepriseOS guest only after the user imports a reprise.bin.",
+  "description": "Firmware bundling policy (docs/BUNDLING.md). Every build carries the same firmware payload set and preinstalls the RepriseOS homebrew games. A self-installed target boots RepriseOS by default; a store variant boots Rockbox 4.0 stable (with its forks) by default, ships the payloads undisclosed, names the Doom package Freedoom, and reveals the RepriseOS guest only after the user imports a reprise.bin.",
   "store_copy": {
     "description": "Digital audio player emulator with support for Click Wheel Games",
     "default_guest": "Rockbox",
@@ -70,11 +70,20 @@
             "catalog-clickwheel.tsv"
           ],
           "min_bytes": 1000
+        },
+        {
+          "id": "homebrew-games",
+          "what": "preinstalled RepriseOS homebrew games (2048 and the full free set)",
+          "match": [
+            "*games-reprise/*.zip"
+          ],
+          "min_count": 7,
+          "min_bytes": 1000
         }
       ]
     },
     "store": {
-      "summary": "App Store and Play Store variants ship the same firmware payloads as every other build, undisclosed to the user, plus Rockbox 4.0 stable and its forks as the default guest. No preinstalled games or click-wheel catalog. The RepriseOS guest appears in the UI only after the user imports their own reprise.bin; user-facing copy never mentions iPod, iPod classic, osos or 2.0.5.",
+      "summary": "App Store and Play Store variants ship the same firmware payloads as every other build, undisclosed to the user, plus Rockbox 4.0 stable and its forks as the default guest. They preinstall the RepriseOS homebrew games (Doom presented as Freedoom) and no Apple-owned or click-wheel title. The RepriseOS guest appears in the UI only after the user imports their own reprise.bin; user-facing copy never mentions iPod, iPod classic, osos or 2.0.5.",
       "default_guest": "Rockbox",
       "require": [
         {
@@ -132,6 +141,23 @@
             "store-copy.json"
           ],
           "min_bytes": 50
+        },
+        {
+          "id": "homebrew-games",
+          "what": "preinstalled RepriseOS homebrew games (2048 and the full free set)",
+          "match": [
+            "*games-reprise/*.zip"
+          ],
+          "min_count": 7,
+          "min_bytes": 1000
+        },
+        {
+          "id": "homebrew-freedoom",
+          "what": "the Doom package presented as Freedoom",
+          "match": [
+            "*games-reprise/freedoom.zip"
+          ],
+          "min_bytes": 1000000
         }
       ],
       "forbid": [
@@ -147,12 +173,32 @@
         {
           "id": "game-archives",
           "match": [
-            "games/*.zip",
-            "games/*.ipg",
-            "clickwheel-games/*",
-            "*.ipg"
+            "games/clickwheel-games/*",
+            "games/clickwheel/*",
+            "*.ipg",
+            "games/clickwheel-games/*.zip"
           ],
           "why": "store builds ship no preinstalled games"
+        },
+        {
+          "id": "store-doom-name",
+          "match": [
+            "doom.zip"
+          ],
+          "why": "store builds name the package Freedoom (it ships Freedoom, never the commercial WAD)"
+        },
+        {
+          "id": "game-apple-owned",
+          "match": [
+            "*Vortex*",
+            "*iQuiz*",
+            "*iPod Quiz*",
+            "*Klondike*",
+            "*Reversi*",
+            "*Chinese Checkers*",
+            "*Texas Holdem*"
+          ],
+          "why": "an Apple-owned click-wheel title never ships in a store build"
         }
       ]
     }

@@ -56,7 +56,22 @@ contains, from the canonical inputs in `firmware/`, and it boots **RepriseOS**
 | Rockbox build (`rockbox.bin` / `rockbox.ipod`) | ≥ 500,000 B | Rockbox guest |
 | Rockbox forks (RockPod and PodBox) | both, ≥ 500,000 B each | every fork the fork picker offers |
 | Click-wheel game catalog (`catalog-clickwheel.tsv`) | ≥ 1 KB | Get More / Add More works offline |
+| Preinstalled RepriseOS homebrew games (`games-reprise/*.zip`) | the set (2048 and the rest) | the player is ready to play on first launch |
 | Classic firmware resource | ≥ 10 MB | push-button boot; macOS `Firmware-38.9.0.5`, Android `classic-rsrc.img` |
+
+### Preinstalled games
+
+Every vPod and vPod Play build preinstalls the free RepriseOS homebrew set from
+`games/reprise` — 2048, Bounce, Dice, Doom, Gravity Defied, Invadrox and
+Spacerocks — on the guest drive under `/Reprise/Games` (apps such as Dice go to
+`/Reprise/Apps`). `tools/games-preinstall` is the one staging step: a build runs
+it into `games-reprise/` in the artifact, and the host's drive helper installs
+those packages the first time a guest drive is prepared (a game already on the
+drive is left alone, so a newer copy the owner installed stays).
+
+The Classic's own default games (iPod Quiz, Klondike, Vortex) are built into the
+firmware and appear on every self-installed build; a store build never exposes
+or preinstalls an Apple-owned title.
 
 The canonical sources are `firmware/stage-manifest.json` and
 `firmware/latest-inputs.json`. A missing required file fails the build with the
@@ -79,15 +94,25 @@ undisclosed, plus:
 | --- | --- | --- |
 | Rockbox build (`rockbox.bin` / `rockbox.ipod`) | ≥ 500,000 B | the default guest: audio, themes, plugins, games |
 | Rockbox forks (RockPod and PodBox) | both, ≥ 500,000 B each | every fork the fork picker offers |
+| Preinstalled RepriseOS homebrew games (`games-reprise/*.zip`) | the set (2048 and the rest), with `freedoom.zip` in place of Doom | the player is ready to play on first launch |
 | `store-copy.json` | the mandatory listing copy | names the app and its guests for the store |
+
+A store build ships the same homebrew set with the Doom package **renamed to
+Freedoom**: it contains Freedoom, never the commercial WAD, so the store listing
+calls it Freedoom. `tools/games-preinstall
+--variant store` writes `freedoom.zip` with the manifest `Name` rewritten to
+Freedoom, and a store build's homebrew catalogue (`games-homebrew.json`) carries
+the same title. On the drive, a store build also removes any Apple-owned
+click-wheel title (Vortex, iPod Quiz, Klondike, iQuiz, Reversi, Chinese
+Checkers, Texas Hold'em) and renames an older Doom manifest to Freedoom.
 
 It carries none of:
 
 - the click-wheel game catalog: `catalog-clickwheel.tsv`, `catalog-v1.json`,
   `catalog-v2.json` (a store build lists no click-wheel archive mirror);
-- preinstalled games: `games/*.zip`, `games/*.ipg`, `clickwheel-games/*`,
-  `*.ipg` (games install from a local file; Apple-owned click-wheel games such
-  as Vortex, iPod Quiz and Klondike are never exposed).
+- click-wheel game packages or `.ipg` archives: `games/clickwheel-games/*`,
+  `*.ipg` (Apple-owned click-wheel games such as Vortex, iPod Quiz and Klondike
+  are never exposed, and a click-wheel game installs from a local file).
 
 The bundled Classic payload is not shown anywhere in the store UI; the guest
 option is called **RepriseOS** and appears only after the user imports their

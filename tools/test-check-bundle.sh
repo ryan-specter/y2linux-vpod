@@ -32,15 +32,23 @@ make_direct() {
         head -c 2000 /dev/zero > "$f/firmware/guest/classic-2.0.5/extensions/e$i.rvx"
         i=$((i + 1))
     done
+    # Preinstalled RepriseOS homebrew games (docs/BUNDLING.md): every build.
+    mkdir -p "$f/platform/macos/.build/games-reprise"
+    for g in 2048 bounce dice doom gravity-defied invadrox spacerocks; do
+        head -c 2000 /dev/zero > "$f/platform/macos/.build/games-reprise/$g.zip"
+    done
+    head -c 1200000 /dev/zero > "$f/platform/macos/.build/games-reprise/doom.zip"
 }
 
 # A store bundle: the same payloads, the store copy, a store-safe Info.plist,
-# no click-wheel catalog and no preinstalled game.
+# no click-wheel catalog and the homebrew set with Freedoom in place of Doom.
 make_store() {
     make_direct "$1"
     d="$1"
     f="$d/Contents/Resources/vpod"
     rm -f "$f/firmware/poc/games/catalog-clickwheel.tsv"
+    mv "$f/platform/macos/.build/games-reprise/doom.zip" \
+       "$f/platform/macos/.build/games-reprise/freedoom.zip"
     cp "$root/tools/store-copy.json" "$f/store-copy.json"
     cat > "$d/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -97,7 +105,8 @@ import json, sys
 r = json.load(open(sys.argv[1]))
 assert r["ok"] and r["class"] == "store" and r["default_guest"] == "Rockbox", r
 ids = sorted(p["id"] for p in r["passed"])
-for need in ("rockbox", "rockbox-forks", "store-copy", "reprise-body", "stock-osos", "reprise-extensions"):
+for need in ("rockbox", "rockbox-forks", "store-copy", "reprise-body", "stock-osos", "reprise-extensions",
+             "homebrew-games", "homebrew-freedoom"):
     assert need in ids, (need, ids)
 PY
 ok "store bundle passes with the full payload set and boots Rockbox by default"
@@ -174,6 +183,9 @@ def apk(name, catalog):
         for i in range(12):
             z.writestr("assets/extensions/e%d.rvx" % i, b"x" * 2000)
         z.writestr("assets/store-copy.json", copy.read_bytes())
+        for g in ("2048", "bounce", "dice", "gravity-defied", "invadrox", "spacerocks"):
+            z.writestr("assets/games-reprise/%s.zip" % g, b"Z" * 2000)
+        z.writestr("assets/games-reprise/freedoom.zip", b"Z" * 1200000)
         if catalog:
             z.writestr("assets/catalog-clickwheel.tsv", b"a\tb\n" * 200)
 apk("play.apk", False)
@@ -201,6 +213,35 @@ r = json.load(open(sys.argv[1]))
 assert r["ok"] and r["default_guest"] == "RepriseOS", r
 PY
 ok "iOS store passes; iOS altstore follows the self-installed rule"
+
+# A store build with the published Doom package (instead of Freedoom) is refused.
+make_store "$tmp/store/Doom.app"
+R="$tmp/store/Doom.app/Contents/Resources/vpod/platform/macos/.build/games-reprise"
+mv "$R/freedoom.zip" "$R/doom.zip"
+if "$check" --target macos --variant appstore --path "$tmp/store/Doom.app" > "$tmp/out" 2>&1; then
+    fail "store bundle shipping the Doom package was accepted"
+fi
+grep -q 'store-doom-name' "$tmp/out" || { cat "$tmp/out"; fail "Doom in a store build was not named"; }
+ok "store bundle shipping Doom instead of Freedoom is refused"
+
+# A store build shipping an Apple-owned click-wheel title is refused.
+make_store "$tmp/store/Apple.app"
+R="$tmp/store/Apple.app/Contents/Resources/vpod/platform/macos/.build/games-reprise"
+head -c 2000 /dev/zero > "$R/Vortex 1.0 [12345].zip"
+if "$check" --target macos --variant appstore --path "$tmp/store/Apple.app" > "$tmp/out" 2>&1; then
+    fail "store bundle shipping an Apple-owned game was accepted"
+fi
+grep -q 'game-apple-owned' "$tmp/out" || { cat "$tmp/out"; fail "Apple-owned game in a store build was not named"; }
+ok "store bundle shipping an Apple-owned game is refused"
+
+# A direct build without the preinstalled homebrew set (2048 and the rest) is refused.
+make_direct "$tmp/direct/NoGames.app"
+rm -rf "$tmp/direct/NoGames.app/Contents/Resources/vpod/platform/macos/.build/games-reprise"
+if "$check" --target macos --variant direct --path "$tmp/direct/NoGames.app" > "$tmp/out" 2>&1; then
+    fail "direct bundle without the preinstalled homebrew games was accepted"
+fi
+grep -q 'homebrew-games' "$tmp/out" || { cat "$tmp/out"; fail "missing preinstalled games were not named"; }
+ok "direct bundle without the preinstalled homebrew games is refused"
 
 # Unknown variant is a usage error (exit 2), not a silent pass.
 set +e
