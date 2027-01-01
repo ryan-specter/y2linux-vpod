@@ -63,9 +63,12 @@ uint64_t mach_disk_sectors(void);
  * no present answered yet (the input latency of the runner) */
 void mach_key_log_present(void);
 
-/* The firmware ticked the clicker (dev_soc.c): an event for the app */
+/* The firmware ticked the clicker (dev_soc.c, or Timer A on S5L8702).
+ * Frameout value: pitch Hz << 16 | duration ms; pitch 0 = default tick. */
 void mach_click(void);
-/* The front end saw a key: click even when the guest has no clicker hook */
+void mach_click_tone(uint32_t hz, uint32_t dur_ms);
+/* Front-end fallback for guests with no modelled clicker (Video). Never
+ * called for S5L8702, where the guest's own Timer A piezo is the click. */
 void mach_click_host(void);
 
 /* The backlight (dev_backlight.c): GPIO B3 (driver on) and L7 (LED on),

@@ -1,11 +1,15 @@
 #!/bin/sh
 # vPod launcher for Alpine armv7.
-# Data: $XDG_DATA_HOME/vpod/disk.img (or $VPOD_DISK) and /usr/share/vpod/reprise.bin.
-# Host window: /usr/bin/vpod-host installed by the vpod APK (or $VPOD_HOST).
+# Drive: the user's storage choice (Quick Menu STORAGE row or the saved
+# storage_location), else the app-owned folder $XDG_DATA_HOME/vpod/drive.
+# VPOD_DRIVE_LOCATION claims a store in a chosen folder or card (the
+# folder itself is the drive; metadata lives in <location>/.vpod-store);
+# VPOD_FOLDER forces a folder directly; VPOD_DISK selects an existing disk
+# image. Host window: /usr/bin/vpod-host installed by the vpod APK
+# (or $VPOD_HOST).
 set -eu
 
 : "${XDG_DATA_HOME:=$HOME/.local/share}"
-: "${VPOD_DISK:=$XDG_DATA_HOME/vpod/disk.img}"
 : "${VPOD_BODY:=/usr/share/vpod/reprise.bin}"
 : "${VPOD_HOST:=/usr/bin/vpod-host}"
 
@@ -13,16 +17,19 @@ set -eu
     echo "vpod-classic: host front end missing (expected $VPOD_HOST)." >&2
     exit 1
 }
-[ -f "$VPOD_DISK" ] || {
-    echo "vpod-classic: Classic disk image not found at $VPOD_DISK." >&2
-    echo "Build it with tools/make-firmware-disk.py, or set VPOD_DISK." >&2
-    exit 1
-}
 [ -f "$VPOD_BODY" ] || {
     echo "vpod-classic: Classic body not found at $VPOD_BODY." >&2
     exit 1
 }
+if [ -n "${VPOD_DISK:-}" ] && [ ! -f "$VPOD_DISK" ]; then
+    echo "vpod-classic: disk image not found at $VPOD_DISK." >&2
+    echo "Unset VPOD_DISK to use the folder drive (storage choice or $XDG_DATA_HOME/vpod/drive)." >&2
+    exit 1
+fi
 
-export VPOD_RUNNER=/usr/lib/vpod/runner
-export VPOD_BODY VPOD_DISK
+export VPOD_RUNNER="${VPOD_RUNNER:-/usr/lib/vpod/runner}"
+export VPOD_BODY
+[ -z "${VPOD_FOLDER:-}" ] || export VPOD_FOLDER
+[ -z "${VPOD_DRIVE_LOCATION:-}" ] || export VPOD_DRIVE_LOCATION
+[ -z "${VPOD_DISK:-}" ] || export VPOD_DISK
 exec "$VPOD_HOST" "$@"

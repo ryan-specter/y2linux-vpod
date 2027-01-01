@@ -1,23 +1,25 @@
 # vPod Alpine package for armv7.
 #
 # Builds both the shared Classic runner and the standalone Linux host
-# (vpod-host) from this package layout. Run `abuild checksum` after cutting a
-# release tag so the source checksum matches the release tarball.
+# (vpod-host) from this checkout. No release tarball or tag is needed: run
+# `abuild -r` from this directory in a full repository checkout.
 pkgname=vpod
 pkgver=0.1.0
-pkgrel=0
+pkgrel=1
 pkgdesc="iPod Classic emulator for armv7 Linux"
 url="https://github.com/ryan-specter/y2linux-vpod"
 arch="armv7"
 license="GPL-2.0-or-later"
-depends="alsa-utils python3"
-makedepends="gcc musl-dev linux-headers"
-source="$pkgname-$pkgver.tar.gz::https://github.com/ryan-specter/y2linux-vpod/archive/refs/tags/v$pkgver.tar.gz"
-builddir="$srcdir/y2linux-vpod-$pkgver"
+depends="alsa-utils"
+makedepends="gcc musl-dev linux-headers sdl2-dev"
+source=""
+builddir="$startdir/../.."
 options="!check"
 
 build() {
 	cd "$builddir/firmware/runner"
+	# vpu.c and the vendored fixed-point FAAD objects are required; the
+	# non-PIE text segment sits above the guest's fixed low mapping windows.
 	cc -O2 -std=gnu99 -D_FILE_OFFSET_BITS=64 -I. \
 		acc.c armemu.c cable.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c \
 		dev_dma.c dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c \
@@ -25,7 +27,8 @@ build() {
 		hle.c hostprof.c image_patch.c interp.c jit.c jobs.c machine.c \
 		main.c media.c privtrap.c pv.c rb_root.c s5l8702.c uartc.c \
 		usb_bridge.c usb_bridge_dwc2.c usb_classic.c usb_role.c \
-		vcpu.c vdisk.c video.c vpu.c \
+		vcpu.c vdisk.c video.c vpu.c faad/*.o \
+		-no-pie -Wl,-Ttext-segment=0x30000000 -Wl,-z,noseparate-code \
 		-lpthread -lm -o vpod-runner
 
 	host_flags="-O2 -std=gnu99"
@@ -48,7 +51,23 @@ package() {
 		"$pkgdir/usr/bin/vpod-host"
 	install -Dm644 "$builddir/firmware/guest/classic-2.0.5/reprise.bin" \
 		"$pkgdir/usr/share/vpod/reprise.bin"
+	install -Dm644 "$builddir/firmware/poc/Preferences.seed" \
+		"$pkgdir/usr/share/vpod/Preferences.seed"
 	install -Dm755 "$startdir/vpod-launch" "$pkgdir/usr/bin/vpod-classic"
 	install -Dm644 "$startdir/vpod-classic.desktop" \
 		"$pkgdir/usr/share/applications/vpod-classic.desktop"
+	# Bundled desktop extensions. Y2 hardware and online-download extensions
+	# (wifi, bluetooth, y2-radio, y2-tvout, usb-sync-charge, youtube-music,
+	# power-off, reprise-update, extension-manager, voice-memos, usb-debug,
+	# iap-auth-bypass) stay off this host.
+	mkdir -p "$pkgdir/usr/share/vpod/extensions"
+	for rvx in "$builddir"/firmware/guest/classic-2.0.5/extensions/*.rvx; do
+		case "${rvx##*/}" in
+		wifi.rvx|bluetooth.rvx|y2-radio.rvx|y2-tvout.rvx|usb-sync-charge.rvx|\
+		youtube-music.rvx|power-off.rvx|reprise-update.rvx|extension-manager.rvx|\
+		voice-memos.rvx|usb-debug.rvx|iap-auth-bypass.rvx|ext-diag.rvx|\
+		battery-percentage.rvx|get-more.rvx) continue ;;
+		esac
+		install -Dm644 "$rvx" "$pkgdir/usr/share/vpod/extensions/${rvx##*/}"
+	done
 }

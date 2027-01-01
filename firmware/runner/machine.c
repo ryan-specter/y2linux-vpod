@@ -1149,24 +1149,25 @@ static uint64_t host_ns(void) {
  * firmware's audio: 11.4 ms (502 samples at 44.1 kHz, measured). The click
  * is heard through the audio output (dev_i2s.c, i2s_click); the event stays
  * for a front end that also wants to vibrate. It is sent only when a tick
- * really started: Clicker Off and CLICKER=0 must be silent on the motor too. */
-#define CLICK_US 11380u
+ * really started: Clicker Off and CLICKER=0 must be silent on the motor too.
+ * hz 0 is the default tick (Video's piezo GPIO, or a legacy caller). */
 
-void mach_click(void) {
+void mach_click_tone(uint32_t hz, uint32_t dur_ms) {
     if (g_dev_replay) return;
     i2s_click();
     if (i2s_click_feedback())
-        frameout_event(FRAMEOUT_EVENT_CLICK, CLICK_US);
+        frameout_event(FRAMEOUT_EVENT_CLICK,
+                       ((hz & 0xffffu) << 16) | (dur_ms & 0xffffu));
 }
 
-/* The front end saw a key or wheel row. The Classic firmware's piezo GPIO/PWM
- * is not modelled, so its click is generated here from the preference the
- * clicker-route hook reports; dev_i2s.c drops the second report when the guest
- * also pulses its piezo. */
+void mach_click(void) { mach_click_tone(0, 0); }
+
+/* Front-end fallback for a guest with no modelled piezo (Video). S5L8702
+ * guests drive Timer A themselves, so they never come here. */
 void mach_click_host(void) {
     if (g_dev_replay) return;
     if (i2s_click_host())
-        frameout_event(FRAMEOUT_EVENT_CLICK, CLICK_US);
+        frameout_event(FRAMEOUT_EVENT_CLICK, 0);
 }
 
 /* The headphone volume of the codec: the app applies it to its audio track,
@@ -1253,7 +1254,7 @@ static int click_key(char c) {
 static void key_dispatch(char c) {
     if (s5l8702_enabled()) s5l8702_wheel_key(c);
     else wheel_key(c);
-    if (click_key(c) && !(s5l8702_enabled() && s5l8702_hold_on()))
+    if (click_key(c) && !s5l8702_enabled())
         mach_click_host();
 }
 
