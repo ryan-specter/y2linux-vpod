@@ -43,4 +43,14 @@ static inline int video_guest_vpu_requested(const char *vpod_vpu) {
         return vpod_vpu[0] == '1';
     return !video_alt_enabled();
 }
+
+/* The film path for a host whose alternative mode is alt_enabled and whose
+ * podium-video helper is (or is not) available: VPOD_VPU=1/0 still overrides;
+ * otherwise the guest's VPU decodes when the alternative is off or the host
+ * has no helper to run it. */
+static inline int video_guest_vpu_auto(const char *vpod_vpu, int alt_enabled, int helper_available) {
+    if (vpod_vpu && (vpod_vpu[0] == '0' || vpod_vpu[0] == '1') && vpod_vpu[1] == 0)
+        return vpod_vpu[0] == '1';
+    return !alt_enabled || !helper_available;
+}
 #endif
