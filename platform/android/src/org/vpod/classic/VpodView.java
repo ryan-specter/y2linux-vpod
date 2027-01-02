@@ -51,6 +51,10 @@ public class VpodView extends View {
         default void onGameLife(boolean running) {}
         /** Guest piezo clicker state (FRAMEOUT_EVENT_CLICKER, kind 8). */
         default void onClickerState(boolean on) {}
+        /** Guest opened a new track (FRAMEOUT_EVENT_TRACK, kind 9). */
+        default void onTrack(int serial) {}
+        /** Guest playback state changed (FRAMEOUT_EVENT_PLAYSTATE, kind 10). */
+        default void onPlayState(boolean playing) {}
     }
 
     private static final int PANEL_W = 320;
@@ -65,6 +69,8 @@ public class VpodView extends View {
     private static final int EVENT_GAME = 6;
     private static final int EVENT_GAME_LIFE = 7;
     private static final int EVENT_CLICKER = 8;
+    private static final int EVENT_TRACK = 9;
+    private static final int EVENT_PLAYSTATE = 10;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint screenPaint = new Paint();
@@ -270,6 +276,11 @@ public class VpodView extends View {
                             } else if (kind == EVENT_CLICKER) {
                                 final boolean on = val != 0;
                                 main.post(() -> l.onClickerState(on));
+                            } else if (kind == EVENT_TRACK) {
+                                main.post(() -> l.onTrack(val));
+                            } else if (kind == EVENT_PLAYSTATE) {
+                                final boolean playing = val != 0;
+                                main.post(() -> l.onPlayState(playing));
                             }
                         }
                         continue;

@@ -1053,12 +1053,21 @@ int main(void) {
         assert(s5l8702_ram_ptr(GAME + 0x10u, 4u) == top);
         assert(s5l8702_ram_ptr(GAME + 0x10u, 4u) == top);         /* the alias is reused */
         assert(s5l8702_ram_ptr(GAME + 0xffffeu, 4u) == NULL);     /* crosses the section */
+        {
+            uint32_t ava = 0, asz = 0;
+            uint8_t *ahost = NULL;
+            assert(s5l8702_alias_count() >= 1);
+            assert(s5l8702_alias_get(0, &ava, &ahost, &asz) == 1);
+            assert(ava == GAME && ahost != NULL && asz == 0x100000u);
+            assert(ahost + 0x10u == top);
+        }
         desc = 0;
         memcpy(slot, &desc, 4);
         fl_before = g_jit_flushes;
         assert(s5l8702_cp15_op(NULL, &cpu, 0xee080f17u) == 1);  /* invalidate TLB */
         assert(g_jit_flushes == fl_before + 1);
         assert(s5l8702_ram_ptr(GAME + 0x10u, 4u) == NULL);
+        assert(s5l8702_alias_count() == 0);
         cpu.r[0] = sctlr0;
         assert(s5l8702_cp15_op(NULL, &cpu, 0xee010f10u) == 1);
         cpu.r[0] = ttb0;

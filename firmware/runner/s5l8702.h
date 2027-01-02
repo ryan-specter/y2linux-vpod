@@ -102,6 +102,9 @@ struct interp_ram;
 int s5l8702_ram_regions(struct interp_ram *out, int max);
 /* Monotonic counter incremented whenever RAM windows or MMU section aliases change. */
 uint32_t s5l8702_ram_gen(void);
+/* Live MMU 1 MiB section aliases (for JIT g_ram_lut on hosts without fixed mmap). */
+int s5l8702_alias_count(void);
+int s5l8702_alias_get(int idx, uint32_t *va, uint8_t **host, uint32_t *size);
 int s5l8702_vpu_on(void);       /* 1: the guest's own VPU decodes films (Video setting off or VPOD_VPU=1) */
 
 /* The planar-YUV video plane the guest display controller has programmed.

@@ -23,6 +23,7 @@
 #include "dram_backing.h"
 #include "frameout.h"
 #include "hle.h"
+#include "media.h"
 #include "rb_root.h"
 #include "usb_bridge.h"
 #include "video.h"
@@ -1384,6 +1385,60 @@ static void guest_power_poll(void) {
     snprintf(last_state, sizeof(last_state), "%s", state);
 }
 
+/* Now Playing for the host: the track the guest opened (media.c follows the
+ * guest's own disk reads) and whether the guest's audio is playing. Both are
+ * frameout states, so a new reader gets them again; the track's volume path
+ * goes to $RUNNER_TMP/nowplaying (line 1 path, line 2 serial) for the host to
+ * resolve metadata from the drive's own iTunesDB, never touching the guest.
+ * The track is announced when the path changes: the guest re-reads a file's
+ * first cluster while streaming it, which is the same track. Playing is
+ * reported after two seconds of continuous audio, so a UI beep is not
+ * mistaken for playback. */
+static char np_track_path[256];
+static int np_track_serial = -1, np_playing = -1;
+static int np_play_polls;
+static uint64_t np_next_us;
+
+static void nowplaying_poll(void) {
+    uint64_t now = host_ns() / 1000u;
+    if (now < np_next_us) return;
+    np_next_us = now + 200000u;
+    int serial = media_track_serial();
+    if (serial != np_track_serial) {
+        np_track_serial = serial;
+        char path[256];
+        path[0] = 0;
+        if (serial > 0 && media_track_path(path, sizeof path) == 0 &&
+            strcmp(path, np_track_path) != 0) {
+            snprintf(np_track_path, sizeof np_track_path, "%s", path);
+            char tmp[600], dst[600];
+            snprintf(tmp, sizeof tmp, "%s", rpath("nowplaying.tmp"));
+            snprintf(dst, sizeof dst, "%s", rpath("nowplaying"));
+            FILE *f = fopen(tmp, "w");
+            if (f) {
+                fprintf(f, "%s\n%d\n", path, serial);
+                fclose(f);
+                if (rename(tmp, dst) != 0) remove(tmp);
+            }
+            fprintf(stderr, "nowplaying: %s\n", path);
+            if (!g_dev_replay) frameout_state(FRAMEOUT_EVENT_TRACK, (uint32_t)serial);
+        }
+    }
+    int playing = s5l8702_enabled()
+        ? (s5l8702_audio_active() && i2s_guest_playing())
+        : (dma_next_deadline_us() != 0 && i2s_guest_playing());
+    if (playing) {
+        if (np_play_polls < 12) np_play_polls++;
+    } else {
+        np_play_polls = 0;
+    }
+    int stable = np_play_polls >= 10;
+    if (stable != np_playing) {
+        np_playing = stable;
+        if (!g_dev_replay) frameout_state(FRAMEOUT_EVENT_PLAYSTATE, (uint32_t)stable);
+    }
+}
+
 /* 1 once since the last call if a key arrived while the core was asleep. */
 int mach_key_wake(void) {
     int r = g_key_wake;
@@ -2078,6 +2133,7 @@ void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
         bcm_frame_poll(cpu_guest_time_us());
     }
     guest_power_poll();
+    nowplaying_poll();
     if (hprof) {
         uint64_t n = house_prof_ns();
         acc[8] += n - ht;

@@ -109,6 +109,21 @@ public final class VpodPlayTest {
         check(demo != null && demo.name.equals("Demo") && demo.version.equals("2.0")
                 && demo.description.equals("Click-wheel game."), "plain game fallback clean");
 
+        File saveDir = new File(drive, "Reprise/Data/Games/14020");
+        put(new File(saveDir, "slot1.sav"), new byte[] { 1, 2, 3, 4 });
+        int deleted = VpodPlay.deleteSaves(drive, "14020");
+        check(deleted == 1 && !new File(saveDir, "slot1.sav").exists(), "deleteSaves removes save file");
+        check(new File(game, "Manifest.plist").isFile(), "deleteSaves keeps Manifest.plist");
+        check(VpodPlay.deleteSaves(drive, "../escape") == 0, "deleteSaves rejects traversal");
+
+        File metaJson = new File(drive, "metadata.json");
+        put(metaJson, "{\"games\":[{\"id\":\"demo\",\"developer\":\"Homebrew Labs\",\"released\":\"2026-05-01T00:00:00Z\",\"description\":\"Enriched demo.\"}]}".getBytes(StandardCharsets.UTF_8));
+        List<VpodPlay.Game> enriched = VpodPlay.enrichFromMetadataJson(games, metaJson);
+        VpodPlay.Game ed = null;
+        for (VpodPlay.Game item : enriched) if (item.id.equals("demo")) ed = item;
+        check(ed != null && "Homebrew Labs".equals(ed.publisher) && "2026-05-01".equals(ed.released)
+                && "Enriched demo.".equals(ed.description), "enrichFromMetadataJson fills missing fields");
+
         if (fails > 0) System.exit(1);
         System.out.println("PASS vpod-play");
     }

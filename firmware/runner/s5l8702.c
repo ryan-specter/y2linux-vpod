@@ -928,6 +928,10 @@ static uint8_t *mmu_section_ptr(uint32_t va, uint32_t len) {
     s5l.alias[i].va = sec;
     s5l.alias[i].pa = pa;
     s5l.alias[i].native = 0;
+    /* The Classic OS maps a launched click-wheel game's decrypted image at
+     * virtual 0x18000000: report its start; revalidation reports its end. */
+    if (sec == 0x18000000u && !g_dev_replay)
+        frameout_event(FRAMEOUT_EVENT_GAME_LIFE, 1);
 #ifdef MAP_FIXED_NOREPLACE
     if (mmap((void *)(uintptr_t)sec, 0x100000u, PROT_READ | PROT_WRITE | PROT_EXEC,
              MAP_SHARED | MAP_FIXED_NOREPLACE, s5l.dram_fd, (off_t)(pa - S5L_DRAM_BASE))
@@ -965,6 +969,8 @@ static void mmu_section_revalidate(void) {
         }
         if (s5l.direct && s5l.alias[i].native)
             memset(s5l.direct + (sec >> 16), 0, 0x100000u >> 16);
+        if (sec == 0x18000000u && !g_dev_replay)
+            frameout_event(FRAMEOUT_EVENT_GAME_LIFE, 0);   /* the game left: back to the guest menu */
         s5l.alias[i--] = s5l.alias[--s5l.n_alias];
     }
     if (changed) {
@@ -975,6 +981,22 @@ static void mmu_section_revalidate(void) {
 
 uint32_t s5l8702_ram_gen(void) {
     return s5l.ram_gen;
+}
+
+int s5l8702_alias_count(void) {
+    return s5l.n_alias;
+}
+
+int s5l8702_alias_get(int idx, uint32_t *va, uint8_t **host, uint32_t *size) {
+    if (idx < 0 || idx >= s5l.n_alias || !s5l.dram) return 0;
+    uint32_t pa = s5l.alias[idx].pa;
+    if (pa < S5L_DRAM_BASE || pa - S5L_DRAM_BASE >= s5l.dram_size) return 0;
+    uint32_t avail = s5l.dram_size - (pa - S5L_DRAM_BASE);
+    uint32_t len = avail < 0x100000u ? avail : 0x100000u;
+    if (va) *va = s5l.alias[idx].va;
+    if (host) *host = s5l.dram + (pa - S5L_DRAM_BASE);
+    if (size) *size = len;
+    return 1;
 }
 
 int s5l8702_ram_regions(struct interp_ram *out, int max) {

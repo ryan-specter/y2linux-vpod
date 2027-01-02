@@ -285,6 +285,93 @@ final class VpodPlay {
         return new String(b, StandardCharsets.ISO_8859_1);
     }
 
+    /** Remove saved data for a game without touching its bundle or Manifest.plist. */
+    static int deleteSaves(File drive, String gameId) {
+        if (drive == null || !safeId(gameId)) return 0;
+        File[] dirs = new File[] {
+                new File(drive, "Reprise/Data/Games/" + gameId),
+                new File(drive, "Reprise/Games/" + gameId + "/Saves"),
+                new File(drive, "Reprise/Games/" + gameId + "/saves")
+        };
+        int removed = 0;
+        for (File dir : dirs) {
+            if (!dir.isDirectory()) continue;
+            File[] children = dir.listFiles();
+            if (children == null) continue;
+            for (File child : children) {
+                removed += deleteTree(child);
+            }
+        }
+        return removed;
+    }
+
+    private static int deleteTree(File f) {
+        if (f == null || !f.exists()) return 0;
+        int n = 0;
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) n += deleteTree(k);
+        }
+        return f.delete() ? n + 1 : n;
+    }
+
+    /** Fill missing developer/released/description from games/clickwheel-games/metadata.json. */
+    static List<Game> enrichFromMetadataJson(List<Game> games, File metaJson) {
+        if (games == null || games.isEmpty() || metaJson == null || !metaJson.isFile()) return games;
+        byte[] raw = readLimited(metaJson, MAX_TEXT);
+        if (raw == null) return games;
+        String text = new String(raw, StandardCharsets.UTF_8);
+        List<Game> out = new ArrayList<>(games.size());
+        for (Game g : games) {
+            String block = findJsonObject(text, g.id);
+            if (block == null) { out.add(g); continue; }
+            String pub = g.publisher;
+            if (pub.isEmpty()) pub = first(jsonString(block, "developer"), jsonString(block, "publisher"), "");
+            String rel = g.released;
+            if (rel.isEmpty()) {
+                rel = jsonString(block, "released");
+                if (rel.length() > 10) rel = rel.substring(0, 10);
+            }
+            String desc = g.description;
+            if (desc.startsWith("Click-wheel game")) {
+                String d = jsonString(block, "description");
+                if (!d.isEmpty()) desc = d;
+            }
+            out.add(new Game(g.id, g.name, g.version, pub, rel, desc, g.iconPath));
+        }
+        return out;
+    }
+
+    private static String findJsonObject(String json, String id) {
+        String key = "\"" + id + "\"";
+        int idx = json.indexOf(key);
+        while (idx >= 0) {
+            int start = json.lastIndexOf('{', idx);
+            int end = json.indexOf('}', idx);
+            if (start >= 0 && end > start) return json.substring(start, end + 1);
+            idx = json.indexOf(key, idx + key.length());
+        }
+        return null;
+    }
+
+    private static String jsonString(String obj, String field) {
+        String key = "\"" + field + "\"";
+        int idx = obj.indexOf(key);
+        if (idx < 0) return "";
+        int colon = obj.indexOf(':', idx + key.length());
+        if (colon < 0) return "";
+        int q1 = obj.indexOf('"', colon + 1);
+        if (q1 < 0) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = q1 + 1; i < obj.length(); i++) {
+            char ch = obj.charAt(i);
+            if (ch == '\\' && i + 1 < obj.length()) { sb.append(obj.charAt(++i)); continue; }
+            if (ch == '"') break;
+            sb.append(ch);
+        }
+        return sb.toString();
+    }
+
     private static byte[] readLimited(File file, int max) {
         FileInputStream in = null;
         try {

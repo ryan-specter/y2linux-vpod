@@ -19,7 +19,11 @@ import android.graphics.drawable.GradientDrawable;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
+import android.media.MediaMetadata;
+import android.media.MediaMetadataRetriever;
 import android.media.session.MediaSession;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.BatteryManager;
@@ -160,6 +164,11 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     private View playOverlay;
     private boolean playAfterLocalInstall;
     private MediaSession mediaSession;
+    private final VpodGamepad gamepad = new VpodGamepad();
+    private String currentTrackTitle = "vPod";
+    private String currentTrackArtist = "";
+    private String currentTrackAlbum = "";
+    private long currentTrackDurationMs = 0L;
     private final StringBuilder status = new StringBuilder("Starting vPod…");
     private volatile boolean audioRunning;
     private volatile int audioRateHz = 44100;
@@ -1546,6 +1555,19 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         card.setLayoutParams(cardLp);
         card.setClickable(true);
         card.setOnClickListener(v -> launchPlayGame(game));
+        card.setOnLongClickListener(v -> {
+            new AlertDialog.Builder(this)
+                    .setTitle("Delete saves for " + game.name + "?")
+                    .setMessage("The game stays installed. Only its saved data is removed.")
+                    .setPositiveButton("Delete Saves", (d, w) -> {
+                        int n = VpodPlay.deleteSaves(driveFolder, game.id);
+                        Toast.makeText(this, n > 0 ? "Deleted " + n + " saved item(s)."
+                                : "No saved data found.", Toast.LENGTH_SHORT).show();
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return true;
+        });
 
         Bitmap art = null;
         if (game.iconPath != null && !game.iconPath.isEmpty()) {
@@ -2195,6 +2217,74 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     }
 
     @Override
+    public void onTrack(int serial) {
+        if (mediaSession == null || Build.VERSION.SDK_INT < 21) return;
+        File np = new File(new File(getFilesDir(), "run"), "nowplaying");
+        if (!np.isFile()) return;
+        try (java.io.BufferedReader br = new java.io.BufferedReader(
+                new java.io.InputStreamReader(new java.io.FileInputStream(np), java.nio.charset.StandardCharsets.UTF_8))) {
+            String line = br.readLine();
+            if (line == null || line.trim().isEmpty()) return;
+            String rel = line.trim();
+            if (rel.startsWith("/")) rel = rel.substring(1);
+            String name = new File(rel).getName();
+            int dot = name.lastIndexOf('.');
+            String title = dot > 0 ? name.substring(0, dot) : name;
+            String artist = "", album = "";
+            long durMs = 0L;
+            File drive = driveFolder;
+            if (drive != null) {
+                File audio = new File(drive, rel);
+                if (audio.isFile()) {
+                    MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+                    try {
+                        mmr.setDataSource(audio.getAbsolutePath());
+                        String t = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
+                        String a = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
+                        String al = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);
+                        String d = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                        if (t != null && !t.isEmpty()) title = t;
+                        if (a != null) artist = a;
+                        if (al != null) album = al;
+                        if (d != null) durMs = Long.parseLong(d);
+                    } catch (Throwable ignored) {
+                    } finally {
+                        try { mmr.release(); } catch (Throwable ignored) { }
+                    }
+                }
+            }
+            currentTrackTitle = title.isEmpty() ? "vPod" : title;
+            currentTrackArtist = artist;
+            currentTrackAlbum = album;
+            currentTrackDurationMs = durMs;
+            MediaMetadata.Builder mb = new MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, currentTrackTitle)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, currentTrackArtist)
+                    .putString(MediaMetadata.METADATA_KEY_ALBUM, currentTrackAlbum);
+            if (currentTrackDurationMs > 0L)
+                mb.putLong(MediaMetadata.METADATA_KEY_DURATION, currentTrackDurationMs);
+            mediaSession.setMetadata(mb.build());
+        } catch (Throwable ignored) { }
+    }
+
+    @Override
+    public void onPlayState(boolean playing) {
+        if (mediaSession == null || Build.VERSION.SDK_INT < 21) return;
+        try {
+            PlaybackState state = new PlaybackState.Builder()
+                    .setActions(PlaybackState.ACTION_PLAY
+                            | PlaybackState.ACTION_PAUSE
+                            | PlaybackState.ACTION_PLAY_PAUSE
+                            | PlaybackState.ACTION_SKIP_TO_NEXT
+                            | PlaybackState.ACTION_SKIP_TO_PREVIOUS)
+                    .setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                            0L, playing ? 1.0f : 0.0f)
+                    .build();
+            mediaSession.setPlaybackState(state);
+        } catch (Throwable ignored) { }
+    }
+
+    @Override
     public void onGuestClick(int value) {
         long now = SystemClock.uptimeMillis();
         if (now - lastGuestClickMs < 18) return;
@@ -2393,8 +2483,48 @@ public class MainActivity extends Activity implements VpodView.EventListener {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        int src = event.getSource();
+        boolean isPad = (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+        if (isPad) {
+            int code = event.getKeyCode();
+            int action = event.getAction();
+            if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) {
+                boolean down = action == KeyEvent.ACTION_DOWN;
+                if (down && gamepad.isMenuButton(code) && event.getRepeatCount() == 0) {
+                    showControlsMenu();
+                    return true;
+                }
+                if (down && gamepad.isRewindButton(code) && event.getRepeatCount() == 0) {
+                    if (gamingExtrasEnabled()) sendGaming("rewind", "back");
+                    return true;
+                }
+                String bytes = gamepad.keyBytes(code, down);
+                if (!bytes.isEmpty()) {
+                    if (event.getRepeatCount() == 0 || code == KeyEvent.KEYCODE_BUTTON_L1
+                            || code == KeyEvent.KEYCODE_BUTTON_R1) {
+                        nativeSendKeys(bytes);
+                    }
+                    return true;
+                }
+            }
+        }
         if (view != null && view.handleKeyEvent(event)) return true;
         return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        if ((event.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+                && event.getAction() == MotionEvent.ACTION_MOVE) {
+            float rx = event.getAxisValue(MotionEvent.AXIS_Z);
+            String bytes = gamepad.stickWheelBytes(rx, 1f / 30f);
+            if (!bytes.isEmpty()) {
+                nativeSendKeys(bytes);
+                return true;
+            }
+        }
+        return super.onGenericMotionEvent(event);
     }
 
     @Override
