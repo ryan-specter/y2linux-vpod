@@ -23,13 +23,16 @@
 /* Stubbed runner globals/hooks needed by s5l8702.c without linking cpu.c/machine.c */
 int g_frame_presented = 0;
 static uint32_t g_last_audio_rate;
+static uint32_t g_clicker_state = 99u;
 void frameout_state(uint32_t kind, uint32_t value) {
     if (kind == FRAMEOUT_EVENT_AUDIO_RATE) g_last_audio_rate = value;
+    if (kind == FRAMEOUT_EVENT_CLICKER) g_clicker_state = value;
 }
 void i2s_status(char *buf, int len) { if (len > 0) buf[0] = 0; }
 void i2s_set_route(char route) { (void)route; }
 void i2s_set_volume(uint32_t l, uint32_t r) { (void)l; (void)r; }
 void i2s_set_clicker_route(uint32_t route) { (void)route; }
+int i2s_clicker_active(void) { return 1; }
 static int g_test_i2s_playing, g_test_i2s_muted;
 static uint32_t g_test_hle_vol_sync = 0xffffffffu;
 void i2s_set_external(int on) { (void)on; }
@@ -313,6 +316,7 @@ void mach_backlight(int level) { g_last_bl = level; }
 void mach_volume(uint32_t l, uint32_t r) { g_last_vol_l = l; g_last_vol_r = r; }
 void mach_click(void) {}
 void mach_click_host(void) {}
+void mach_click_tone(uint32_t hz, uint32_t dur_ms) { (void)hz; (void)dur_ms; }
 void mach_request_poweroff(void) { g_poweroff_called++; }
 void mach_request_reboot(void) { g_reboot_called++; }
 void mach_key_log_present(void) {}
@@ -839,6 +843,7 @@ int main(void) {
     setenv("WHEEL_QUIET_US", "100000", 1); /* the finger rests 100 ms after a detent */
     setenv("WHEEL_SETTLE", "0", 1);       /* the one-packet shape has no settle movement */
     s5l8702_select(1);
+    assert(g_clicker_state == 1u);       /* boot reports the clicker on until the guest says Off */
     int p0 = 0;
     (void)s5l8702_init_memory(&p0);
 #ifdef S5L8702_TEST_CLOCK_WRAP
