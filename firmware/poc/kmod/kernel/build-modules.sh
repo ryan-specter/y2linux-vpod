@@ -8,15 +8,16 @@
 # listed here: KMOD plus UNSHIPPED in firmware/install-vpod.py owns it.
 #
 # They are built from the same kernel version and configuration as the
-# player's kernel (6.18.56 with the release's metadata/kernel.config and any
-# patches) so their version magic matches ("6.18.56-y2linux-<ver> SMP ...").
+# player's kernel (the release's metadata/kernel.config and any patches) so
+# their version magic matches ("6.18.71-y2linux-<ver> SMP ...").
 # The kernel has no module versioning or signing, so matching the release's
 # kernel.config keeps every module loadable across Y2Linux upgrades.
 #
 # Usage: firmware/poc/kmod/kernel/build-modules.sh RELEASE_DIR PATCH_DIR WORK_DIR
-#   RELEASE_DIR  the unpacked Y2Linux first-install folder (metadata/kernel.config)
+#   RELEASE_DIR  the unpacked Y2Linux first-install folder
+#                (metadata/kernel-inputs.lock.json + metadata/kernel.config)
 #   PATCH_DIR    optional folder of Y2 kernel patches (*.patch, applied in order)
-#   WORK_DIR     where linux-6.18.56 is unpacked and modules are built
+#   WORK_DIR     where the kernel source is unpacked and modules are built
 # Output: WORK_DIR/out/*.ko. The set is not listed here: KMOD plus UNSHIPPED
 # in firmware/install-vpod.py is the one owner, and
 # firmware/poc/tests/test-kmod-set.py fails when this script's copy list and
@@ -33,7 +34,32 @@ WORK=$(cd "$3" && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
 KMOD_ROOT=$(cd "$HERE/.." && pwd)
 CACHE_DIR=$(cd "$HERE/../../.." && pwd)/.cache
-SHA=4633bbda2ab95eaf2a7af4041236451d6759c72e6946265531af4b3aacefbf89
+# The kernel source follows the release, not a pin here:
+# metadata/kernel-inputs.lock.json records the exact source archive the
+# release's kernel was built from (name, upstream URL, sha256), so the
+# vermagic always matches the kernel the package ships and an upstream
+# kernel bump needs no edit in this file. A caller that hands over a folder
+# without that metadata falls back to the pinned set below (the version the
+# newest release round verified).
+KVER=6.18.71
+KURL=https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.71.tar.xz
+SHA=d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536
+LOCK=$RELEASE/metadata/kernel-inputs.lock.json
+if [ -f "$LOCK" ] && command -v python3 >/dev/null 2>&1; then
+    if k=$(python3 - "$LOCK" <<'PY'
+import json, sys
+for e in json.load(open(sys.argv[1])).get("base_archives", []):
+    if e["name"].startswith("linux-") and e["name"].endswith(".tar.xz"):
+        print(e["name"], e["url"], e["sha256"])
+        break
+PY
+) && [ "$(printf '%s\n' "$k" | wc -l)" = 3 ]; then
+        KVER=$(printf '%s\n' "$k" | sed -n 's/^linux-\(.*\)\.tar\.xz$/\1/p')
+        KURL=$(printf '%s\n' "$k" | sed -n '2p')
+        SHA=$(printf '%s\n' "$k" | sed -n '3p')
+        echo "build-modules: kernel source follows the release: linux-$KVER"
+    fi
+fi
 
 # Prefer pinned Arm GNU toolchain in .cache/tools; fall back to CROSS_COMPILE
 # or Debian's arm-linux-gnueabihf- when absent.
@@ -49,14 +75,14 @@ fi
 
 mkdir -p "$WORK/bin" "$WORK/out"
 cd "$WORK"
-if [ ! -f linux-6.18.56.tar.xz ]; then
-    curl -sSLO https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.56.tar.xz
+if [ ! -f "linux-$KVER.tar.xz" ]; then
+    curl -sSLO "$KURL"
 fi
-echo "$SHA  linux-6.18.56.tar.xz" | sha256sum -c
-if [ ! -d linux-6.18.56 ]; then
-    tar xf linux-6.18.56.tar.xz
+echo "$SHA  linux-$KVER.tar.xz" | sha256sum -c
+if [ ! -d "linux-$KVER" ]; then
+    tar xf "linux-$KVER.tar.xz"
     if [ -d "$PATCHES" ]; then
-        cd linux-6.18.56
+        cd "linux-$KVER"
         for p in "$PATCHES"/*.patch; do
             [ -e "$p" ] || continue
             patch -p1 -s < "$p"
@@ -73,7 +99,7 @@ if ! command -v bc >/dev/null 2>&1; then
 fi
 export PATH="$WORK/bin:$PATH"
 
-cd "$WORK/linux-6.18.56"
+cd "$WORK/linux-$KVER"
 # Iridium's own fixes to the modules built here (never to the player's kernel).
 # A kept work folder may already carry them: apply each one once.
 for p in "$HERE"/patches/*.patch; do
