@@ -79,6 +79,8 @@ int s5l8702_clock_from_write_buffer(const uint8_t payload[12])
  * no guest clock or host NTP sync. */
 void host_clock_save_rtc(void) {}
 void host_time_sync_request(void) {}
+void frameout_state(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
+void frameout_event(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 
 /* ---- the guest's view of the two models ---- */
 

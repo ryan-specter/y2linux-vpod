@@ -31,12 +31,13 @@ void frameout_poll(void);
 #define FRAMEOUT_EVENT_RADIO 4              /* value: the radio menu page the guest asked for (pv call 0x100) */
 #define FRAMEOUT_EVENT_AUDIO_RATE 5         /* value: the I2S sample rate in Hz (8000..96000) */
 #define FRAMEOUT_EVENT_GAME 6               /* value: 0; the guest asked Iridium to install the requested games */
+#define FRAMEOUT_EVENT_CLICKER 8            /* state: 1 the guest's piezo clicker is on (route not Off), 0 it is Off */
 void frameout_event(uint32_t kind, uint32_t value);
 
-/* A state for the app (volume, backlight): an event now, and the last
+/* A state for the app (volume, backlight, clicker): an event now, and the last
  * value of each kind again to each new reader (the app after a resume, or
  * a new app). Kinds below FRAMEOUT_STATES. */
-#define FRAMEOUT_STATES 8
+#define FRAMEOUT_STATES 9
 void frameout_state(uint32_t kind, uint32_t value);
 
 #endif
