@@ -10,6 +10,8 @@ firmware/out/
 *.zip
 *.ko
 *.so
+# The Web Preview bundle ships its game zips as app assets.
+!www/vpod/web/games/*.zip
 runner-y2
 runner-host
 
