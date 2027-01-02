@@ -112,6 +112,14 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
     private let wheel = VpodTouchWheel()
     private let haptics = VpodHaptics()
     private lazy var media = VpodMediaSessionBridge { [weak self] in self?.session.send($0) }
+    private lazy var gamepad = VpodGamepadBridge(
+        onKeys: { [weak self] in guard let self else { return }; self.lastInput = self.now; self.session.send($0) },
+        onMenu: { [weak self] in self?.menuButton.sendActions(for: .menuActionTriggered) },
+        onRewind: { [weak self] in
+            guard let self, VpodGamingExtrasSettings.isEnabled(self.defaults) else { return }
+            self.session.sendGamingCommand("rewind", "back")
+        }
+    )
 
     private let surface = Surface()
     private let body = Canvas()
@@ -293,6 +301,7 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
             #endif
         }
         media.activate()
+        gamepad.start()
         updateBar()
     }
 
@@ -694,6 +703,14 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
     private func handle(_ kind: UInt16, _ value: UInt32) {
         switch kind {
         case 1: haptics.guestClick(value)
+        case 2:
+            input.apply(event: .volume(packedCb: value))
+            media.applyBacklightAndVolume(from: input)
+        case 9:
+            let np = NSTemporaryDirectory() + "vpod/nowplaying"
+            media.updateNowPlaying(fromTrackFile: np, driveURL: session.drive)
+        case 10:
+            media.setPlaying(value != 0)
         case 7:
             #if VPOD_PLAY
             let wasRunning = playGameRunning

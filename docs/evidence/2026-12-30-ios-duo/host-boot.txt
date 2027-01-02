@@ -1,18 +1,18 @@
 podium-library: 1 tracks
 podium-library: 1 tracks
 podium-library: 1 tracks
-reprise.bin: first frame 22.69 s
-reprise.bin: menu settled 22.70 s (10 frames, backlight 3)
-   26.78 s  host-reprise-before.png
-   28.91 s  host-reprise-wheel.png
-   31.52 s  host-reprise-after.png
-  stop rc=0 in 0.03 s, 3 click events, 5152768 PCM bytes
-osos.bin: first frame 23.91 s
-osos.bin: menu settled 23.92 s (5 frames, backlight 3)
-   26.99 s  host-osos.png
-  stop rc=0 in 0.03 s, 0 click events, 4292608 PCM bytes
-rockbox.bin: first frame 0.13 s
-rockbox.bin: menu settled 2.94 s (12 frames, backlight 16)
-    6.00 s  host-rockbox.png
-  stop rc=0 in 0.01 s, 0 click events, 0 PCM bytes
+reprise.bin: first frame 12.15 s
+reprise.bin: menu settled 12.17 s (11 frames, backlight 3)
+   16.23 s  host-reprise-before.png
+   18.35 s  host-reprise-wheel.png
+   20.96 s  host-reprise-after.png
+  stop rc=0 in 0.02 s, 3 click events, 3514368 PCM bytes
+osos.bin: first frame 9.25 s
+osos.bin: menu settled 9.25 s (10 frames, backlight 3)
+   12.30 s  host-osos.png
+  stop rc=0 in 0.03 s, 0 click events, 2019328 PCM bytes
+rockbox.bin: first frame 0.08 s
+rockbox.bin: menu settled 2.12 s (12 frames, backlight 16)
+    5.17 s  host-rockbox.png
+  stop rc=0 in 0.02 s, 0 click events, 0 PCM bytes
 PASS

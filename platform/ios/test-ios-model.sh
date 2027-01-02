@@ -37,6 +37,7 @@ swiftc -warnings-as-errors -typecheck \
     "$SRC/VpodInstallProgress.swift" \
     "$SRC/VpodTouchWheel.swift" \
     "$SRC/VpodWheelArt.swift" \
+    "$SRC/VpodGamepad.swift" \
     "$SRC/VpodHaptics.swift" \
     "$SRC/VpodMediaSession.swift" \
     "$SRC/VpodCarPlayScene.swift" \
@@ -568,6 +569,16 @@ check(fImg.w == 320 && fImg.h == 240 && fImg.seq == 1, "bridge image frame 1")
 let stopRc2 = vpod_ios_stop()
 check(stopRc2 == 0, "bridge image stop exit \(stopRc2)")
 
+
+// Gamepad mapper (MFi / Xbox / PS / 8BitDo)
+var gp = VpodGamepadMapper()
+check(gp.keyBytes(for: .a, pressed: true) == [UInt8(ascii: "C")], "gamepad A down -> C")
+check(gp.keyBytes(for: .a, pressed: false) == [UInt8(ascii: "c")], "gamepad A up -> c")
+check(gp.keyBytes(for: .b, pressed: true) == [UInt8(ascii: "M")], "gamepad B down -> M")
+check(gp.keyBytes(for: .leftShoulder, pressed: true) == [UInt8(ascii: "q")], "gamepad LB -> q")
+check(gp.keyBytes(for: .rightShoulder, pressed: true) == [UInt8(ascii: "e")], "gamepad RB -> e")
+check(!gp.stickWheelBytes(x: 0.9, dt: 0.1).isEmpty, "gamepad right stick CW -> e")
+check(gp.stickWheelBytes(x: 0.0, dt: 0.1).isEmpty, "gamepad right stick deadzone")
 print("ios-model-self-test: PASS (wheel=@xx, touch=holds+combos+haptics+pressure=press+release+roll+scroll-held+pencil+chords, layout=ok, floating=3s, poses=4, backlight=phone+tablet, mikey+carplay=ok, store+dev=ok, bridge=stub-ok)")
 EOF
 
@@ -578,6 +589,7 @@ swiftc -warnings-as-errors \
     "$SRC/VpodInstallProgress.swift" \
     "$SRC/VpodTouchWheel.swift" \
     "$SRC/VpodWheelArt.swift" \
+    "$SRC/VpodGamepad.swift" \
     "$SRC/VpodMediaSession.swift" \
     "$SRC/VpodCarPlayScene.swift" \
     "$SRC/VpodOverlayView.swift" \

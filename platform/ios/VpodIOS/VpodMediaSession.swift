@@ -104,6 +104,43 @@ public final class VpodMediaSessionBridge {
         pushNowPlayingInfo()
     }
 
+    public func setPlaying(_ playing: Bool) {
+        nowPlaying.isPlaying = playing
+        pushNowPlayingInfo()
+    }
+
+    /// Reads line 1 of `$RUNNER_TMP/nowplaying` (volume-relative path) and
+    /// publishes track metadata (clean filename fallback when tags are absent).
+    public func updateNowPlaying(fromTrackFile path: String, driveURL: URL) {
+        guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else { return }
+        let line = raw.split(separator: "\n", maxSplits: 1).first.map(String.init)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !line.isEmpty else { return }
+        let rel = line.hasPrefix("/") ? String(line.dropFirst()) : line
+        let stem = ((rel as NSString).lastPathComponent as NSString).deletingPathExtension
+        var meta = VpodNowPlayingMetadata(title: stem.isEmpty ? "vPod" : stem,
+                                          artist: "", album: "",
+                                          durationSeconds: 0, elapsedSeconds: 0,
+                                          isPlaying: nowPlaying.isPlaying)
+        #if canImport(AVFoundation) && os(iOS)
+        let fileURL = driveURL.appendingPathComponent(rel)
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            let asset = AVURLAsset(url: fileURL)
+            meta.durationSeconds = max(0, CMTimeGetSeconds(asset.duration))
+            for item in asset.commonMetadata {
+                guard let key = item.commonKey?.rawValue, let val = item.stringValue, !val.isEmpty else { continue }
+                switch key {
+                case "title": meta.title = val
+                case "artist": meta.artist = val
+                case "albumName": meta.album = val
+                default: break
+                }
+            }
+        }
+        #endif
+        updateNowPlaying(meta)
+    }
+
     public func applyBacklightAndVolume(from input: VpodInput) {
         lastAppliedBrightness = input.backlight.hostScreenBrightness
         lastAppliedGain = input.audioGain

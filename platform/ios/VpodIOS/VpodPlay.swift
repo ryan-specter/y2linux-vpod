@@ -180,6 +180,28 @@ enum VpodPlayStore {
         return [:]
     }
 
+    /// Remove a game's saved data without touching its bundle or Manifest.plist.
+    static func deleteSaves(drive: URL, gameId: String) -> Int {
+        guard !gameId.isEmpty, !gameId.contains("/"), !gameId.contains("..") else { return 0 }
+        let fm = FileManager.default
+        let candidates = [
+            drive.appendingPathComponent("Reprise/Data/Games/\(gameId)"),
+            drive.appendingPathComponent("Reprise/Games/\(gameId)/Saves"),
+            drive.appendingPathComponent("Reprise/Games/\(gameId)/saves"),
+        ]
+        var removed = 0
+        for dir in candidates {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            if let items = try? fm.contentsOfDirectory(atPath: dir.path) {
+                for item in items {
+                    if (try? fm.removeItem(at: dir.appendingPathComponent(item))) != nil { removed += 1 }
+                }
+            }
+        }
+        return removed
+    }
+
     static func loadGames(drive: URL) -> [VpodPlayGame] {
         let fm = FileManager.default
         let root = drive.appendingPathComponent("Reprise/Games")
@@ -418,6 +440,28 @@ final class VpodPlayController: UITableViewController, UIDocumentPickerDelegate 
         } else {
             openCatalog()
         }
+    }
+
+    override func tableView(_ tableView: UITableView,
+                            trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard indexPath.section == 0, !games.isEmpty else { return nil }
+        let game = games[indexPath.row]
+        let del = UIContextualAction(style: .destructive, title: "Delete Saves") { [weak self] _, _, done in
+            guard let self else { done(false); return }
+            let a = UIAlertController(title: "Delete saves for \(VpodPlayStore.storeDisplayName(game.name))?",
+                                      message: "The game stays installed. Only its saved data is removed.",
+                                      preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "Delete Saves", style: .destructive) { [weak self] _ in
+                guard let self else { done(false); return }
+                let n = VpodPlayStore.deleteSaves(drive: self.session.drive, gameId: game.id)
+                self.alert(n > 0 ? "Saves deleted" : "No saves found",
+                           n > 0 ? "Removed \(n) saved item\(n == 1 ? "" : "s")." : "This game has no saved data yet.")
+                done(true)
+            })
+            a.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in done(false) })
+            self.present(a, animated: true)
+        }
+        return UISwipeActionsConfiguration(actions: [del])
     }
 
     private func launch(_ game: VpodPlayGame) {
