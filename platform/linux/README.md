@@ -72,9 +72,11 @@ click-wheel Get More catalog; in a Store build it offers local ZIP/`.ipg`
 installation only. Playing stages
 `Reprise/Data/Extensions/play-launcher/request` and copies
 `play-launcher.rvx` into `Reprise/Extensions/`, then starts the guest straight
-into that game. The Quick Menu row **PLAY: OFF / ON / SHELF** toggles the shelf
-and returns from a running game to the shelf; **F10**, right-click or
-Backspace opens the Quick Menu.
+into that game. vPod Play is its own variety: the regular vPod Quick Menu has
+no Play row (games are reached through Get More); in the `--play` /
+`VPOD_PLAY=1` shelf the Quick Menu's **PLAY: ON / SHELF** row returns from a
+running game to the shelf or leaves Play. **F10**, right-click or Backspace
+opens the Quick Menu.
 
 ## Self-update (RepriseOS and our extensions)
 

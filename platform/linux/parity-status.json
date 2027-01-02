@@ -115,7 +115,7 @@
       "id": "C13",
       "label": "vPod Play shelf",
       "status": "implemented",
-      "reason": "--play shelf with art/metadata/description, Add More, Expose full firmware row; Quick Menu PLAY: OFF/ON/SHELF",
+      "reason": "--play shelf with art/metadata/description, Add More, Expose full firmware row; Quick Menu PLAY row only in the --play variety (no Play row in regular vPod)",
       "evidence": "platform/linux/vpod-host.c (play_*); vpod-host --self-test"
     },
     {
