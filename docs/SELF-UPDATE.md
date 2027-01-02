@@ -121,5 +121,5 @@ store variants keep their catalog and update controls switched off. See
 | Linux / Alpine ARMv7 | `vpod-install-ctl --update-reprise` updates the body and both extension sets; host restart-notice line around it |
 | Windows | `vpod-update-ctl` under Python when present, or the PowerShell port of the same verbs (handoff note) |
 | Android / iOS | in-app implementation of the same contract (handoff note) |
-| Iridium / Y2 / Reborn | the in-guest `extension-manager` and `reprise-update` extensions already speak the same catalogs; the host-side updater reuses this contract for the vPod-owned extensions |
+| Iridium / Y2 / Reborn | the in-guest `extension-manager` and `reprise-update` extensions already speak the same catalogs; the host-side updater reuses this contract for the vPod-owned extensions. Iridium userspace packages (the vPod Alpine armv7 apk) update separately from the signed Alpine repository: see [UPDATES.md](UPDATES.md#userspace-packages-apk) |
 | Web | the same release bundle, OS recipe + bundled `osos.bin`, and catalogs fetched in the page, written into the drive folder (store build disables it) |

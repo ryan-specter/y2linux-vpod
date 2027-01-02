@@ -86,6 +86,48 @@ committed, copied into an image, or uploaded. Losing it means a new key,
 which only a new flash (or an update signed with the old key that adds the
 new one) can bring to players.
 
+## Userspace packages (`apk`)
+
+Iridium and vPod userspace packages update from a signed Alpine (`apk`)
+repository on the project's GitHub Pages site, without flashing:
+
+- **Directory URL (index + packages):** `https://ryan-specter.github.io/y2linux-vpod/apk/v1/armv7/`
+- **Public key:** `https://ryan-specter.github.io/y2linux-vpod/apk/v1/keys/iridium-apk-20261222.rsa.pub` (RSA-4096, key id `iridium-apk-20261222`; the same key signs the package and the index)
+- **Packages:** `vpod-0.10.2-r1.apk` (current; the vPod Alpine armv7 payload, built from `platform/alpine-armv7` `65d544d0`; 99,771,898 B, SHA-256 `b033ba10d13f19fbbfb9daeeddc3db7baafdad139a9dce4b53366ac29a96140d`, build UTC `2027-01-02T04:09:41Z`) and the retained `vpod-0.10.1-r1.apk` (built from `9f0bfbd1`; 99,769,869 B, SHA-256 `21cb64074bf6942ab65a444a58b4dbd94ad958017c204aadfe559c63206c62e2`, build UTC `2027-01-02T02:04:58Z`, the same version as the live release asset `vPod-Alpine-armv7-0.10.1-20270102T0204Z-full.apk`)
+
+Per `docs/plan/20-iridium-apk-packages.md` §2, `apk` never runs against `/`
+on Y2Linux. It uses a dedicated root on `/data`, so a Y2Linux OTA (which
+replaces `/`) leaves the package database intact:
+
+- `/data/iridium/pkgroot/etc/apk/repositories` holds only this one line (never
+  Alpine `main`/`community`):
+  `https://ryan-specter.github.io/y2linux-vpod/apk/v1`
+  (`apk` appends `armv7/APKINDEX.tar.gz` to a repository line.)
+- The public key is installed as
+  `/data/iridium/pkgroot/etc/apk/keys/iridium-apk-20261222.rsa.pub` (staged at
+  flash time, or carried by an `iridium-keys` update).
+
+On the player, the wrapper is `/usr/bin/iridium-pkg` around `apk.static
+--root /data/iridium/pkgroot` (plan 20 §4 safe-update lifecycle: stop the
+guest, fetch and verify, back up, apply, health-check, roll back on failure).
+`apk` updates userspace only: `BOOTIMG`, `RECOVERY` and `Y2ROOT` stay on the
+signed recovery OTA (`firmware/iridium_channel.py`) and Reborn's **Check for
+Updates**.
+
+Publishing is `tools/publish-apk-repo.sh --apk <file.apk>`: it copies the
+package and public key into the site tree, indexes the packages with `apk
+index`, signs `APKINDEX.tar.gz` with the persistent RSA-4096 key
+`iridium-apk-20261222` (private key kept off git at
+`~/.config/vpod/keys/iridium-apk-20261222.rsa`, mode 0600), keeps the newest
+3 versions of each package, and writes `SHA256SUMS`.
+
+Checked in an `alpine:3.20` armv7 container (`apk-tools 2.14.4`): with only
+the published public key, `apk --repository <repo> update` verifies the
+signed index and `apk --repository <repo> add vpod` installs `vpod-0.10.2-r1`
+with its dependencies; both versions are listed in the index; `vpod-host
+--self-test` and `vpod-classic --self-test` pass. Not yet checked on a Y2
+player: the on-device `iridium-pkg` update and rollback path is not built yet.
+
 ## Boot Splash Credits and Modular Self-Repair (`iridium-repair`)
 
 Iridium replaces the stock boot splash in `BOOTIMG`, `RECOVERY` (`sbin/reborn-splash`), and rootfs (`/usr/libexec/reborn-splash`, keeping `.y2linux` alongside it) with the static DRM KMS `iridium-splash` showing the Iridium wordmark (or the Apple logo on a single-firmware package) with an animated loading throbber. Startup captions are kept for errors; credits appear in **Settings > About this player**.
