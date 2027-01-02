@@ -54,9 +54,9 @@ pixels wide, and use the wheel once with the keyboard. `gen.py` also writes `www
 `local/release/repos/`. `www/**/index.html` is written by the generator; a change made there by hand
 is lost. Two trees are raw files the generator leaves alone: `www/apk/` (the signed Alpine package
 repository, published by the packaging lane and kept byte-for-byte) and everything under
-`www/vpod/web/` except `www/vpod/web/about/`, which `gen.py` owns as the Web Preview's describe
-page. `www/vpod/web/index.html` is the Web Preview app's own shell, copied in by the web lane and
-never regenerated; it is also kept out of `sitemap.xml`.
+`www/vpod/web/`, the Web Preview app's bundle, copied in by the web lane and never regenerated.
+None of it is linked from the site while the web build is hidden, and none of it is in
+`sitemap.xml`.
 
 ## What may be said and shown
 
@@ -135,10 +135,12 @@ never regenerated; it is also kept out of `sitemap.xml`.
   every `vpod/*` per-platform page and the home page preview section: **Get it** (which
   `www/shared/get.js` turns into **Get it for macOS / Windows / Linux / Android** from
   `navigator.userAgentData.platform`, `navigator.platform`, `maxTouchPoints` and the user agent,
-  pointing at the asset in `GET_BUILDS`), **Download Preview** (the 0.9.0 preview release), **Use On
-  Web** (`WEB_PORT_URL`, now the public `/vpod/web/` page) and a **Download by
-  platform** line with the explicit named files (macOS `.dmg`, Windows `.zip`, Linux `.tar.gz`,
-  Android `.apk`) so every computer can download without relying on detection. A platform with no
+  pointing at the asset in `GET_BUILDS`), **Download Preview** (the current release), **Use On
+  Web** (only when `WEB_PORT_URL` is set; unset since the owner hid the web build on 2 January) and
+  a **Download by
+  platform** line with the explicit named files so every computer can download without relying on
+  detection. Only the platforms with tested builds are listed (macOS and Android since the owner's
+  2 January correction; the Windows and Linux builds return to `GET_BUILDS` when tested). A platform with no
   build of its own (iOS today) and unknown or unsupported browsers keep **Get it** and lead to the
   preview release. `end()` adds the same CTA to the footer of every page (`get_footer()`): one button
   per platform with its asset name, plus the release page. The asset URLs, the release URL, the tag
@@ -148,13 +150,11 @@ never regenerated; it is also kept out of `sitemap.xml`.
   a real capture of the vPod Android app. The caption says plainly that the frame is a drawn mockup
   and the screen is the app's own capture. The iOS page uses the guest's Now Playing capture.
 - `/downloads/` is the resources page: the store-version import path (Install Firmware Files for the .bin firmware, Games > Install from File for game zips) and the file table from `tools/site/downloads.py` (`PACKAGES`): the unencrypted iPod classic 2.0.5 package, RepriseOS 0.5.5, Rockbox 4.0, the forks, Iridium Full 0.9.0, and the Click Wheel Games Preservation Project archive. It names no app marketplace; the store versions are just "the store versions of vPod". Linked from `/get/`, the vPod page, the game archive and the footer.
-- `/vpod/web/` is live: the web lane's shipped bundle sits there as static files
-  (`www/vpod/web/`, never run through `gen.py`, no `/Users/...` paths inside). The describe copy is
-  `page('vpod/web/about/')` in `tools/site/pages.py` and says only verified facts: vPod Play as the
-  default tab (pick a game, loading screen, plays), the vPod tab as the full emulator with firmware
-  plus drive, everything bundled or streamed with ETAs, and the known guest reset about 20 s after
-  boot (shared-core defect being fixed), so the shelf and the launch loop work. Add verified facts
-  only when the web lane reports them.
+- `/vpod/web/` is hidden from users (owner 09:41Z, 2 January: the web guest does not work yet).
+  `WEB_PORT_URL` is unset, the "Use On Web" buttons render as "Use On Web (soon)", the describe
+  page is not generated, and nothing links the bundle. The bundle files stay published but
+  unlinked, and `sitemap.xml` lists no `vpod/web` URL. Re-show only when the shared-core fix has
+  landed and the bundle passes a real-browser test loop (boot, wheel, game to gameplay).
 - No address, password, file path or owner's name in a picture or on a page. Ryan Specter is named
   as the developer.
 - `/credits/` says who made what we stand on and agrees with `licenses/THIRD-PARTY.md`. Nobody

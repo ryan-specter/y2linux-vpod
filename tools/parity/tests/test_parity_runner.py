@@ -25,7 +25,7 @@ REPO_ROOT = PARITY_DIR.parent.parent
 REAL_RUN = PARITY_DIR / "run"
 REAL_LIB = PARITY_DIR / "lib"
 
-ALL_HOSTS = ["macos", "linux", "windows", "android", "ios", "iridium-y2", "y2reborn-sdk", "y1"]
+ALL_HOSTS = ["macos", "linux", "windows", "android", "ios", "iridium-y2", "y2reborn-sdk", "y1", "web"]
 ALL_ROWS = ["boot", "wheel", "buttons", "audio", "video", "video-seek",
             "homebrew", "games", "fps", "save-restore"]
 
@@ -134,7 +134,7 @@ class ParityRunnerTests(unittest.TestCase):
         self.fx.write_host("macos-host", "macos", self.fx.emit("macos-host", '--status pass --detail "ok"'))
         result = self.fx.run("--list")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("hosts: macos, linux, windows, android, ios, iridium-y2, y2reborn-sdk, y1", result.stdout)
+        self.assertIn("hosts: macos, linux, windows, android, ios, iridium-y2, y2reborn-sdk, y1, web", result.stdout)
         self.assertIn("save-restore", result.stdout)
         self.assertIn("audio-smoke", result.stdout)
         self.assertIn("macos-host", result.stdout)

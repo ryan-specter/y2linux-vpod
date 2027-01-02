@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Print the store listing copy (store-copy.json) for a build flavour.
+
+tools/store-copy.json is the one source. A vPod store variant boots Rockbox by
+default; a vPod Play store variant boots RepriseOS (its product is the homebrew
+games), so its copy names RepriseOS as the default guest. docs/BUNDLING.md.
+
+    tools/vpod-store-copy                    # vPod: default_guest Rockbox
+    tools/vpod-store-copy --flavour vpod-play  # vPod Play: default_guest RepriseOS
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parent / "store-copy.json"
+
+
+def copy_for(flavour: str) -> dict:
+    doc = json.loads(SRC.read_text())
+    if flavour == "vpod-play":
+        play = doc.get("play") or {}
+        doc["default_guest"] = play.get("default_guest", "RepriseOS")
+        doc["guests"] = play.get("guests", ["RepriseOS"])
+    return doc
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--flavour", choices=("vpod", "vpod-play"), default="vpod")
+    ap.add_argument("--out", type=Path, help="write here instead of stdout")
+    args = ap.parse_args(argv)
+    text = json.dumps(copy_for(args.flavour), indent=2) + "\n"
+    if args.out:
+        args.out.write_text(text)
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

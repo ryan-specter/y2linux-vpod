@@ -112,7 +112,10 @@ for need in ("rockbox", "rockbox-forks", "store-copy", "reprise-body", "stock-os
 PY
 ok "store bundle passes with the full payload set and boots Rockbox by default"
 
-# vPod Play store: same bundle, RepriseOS default (homebrew games are the product).
+# vPod Play store: RepriseOS by default (homebrew games are the product), so
+# its store copy is the Play copy and the homebrew catalogue is bundled.
+"$root/tools/vpod-store-copy" --flavour vpod-play > "$tmp/store/Clean.app/Contents/Resources/vpod/store-copy.json"
+echo '{"entries": [{"id": "2048", "name": "2048"}]}' > "$tmp/store/Clean.app/Contents/Resources/vpod/platform/macos/.build/games-homebrew.json"
 "$check" --target macos --variant appstore --flavour vpod-play --path "$tmp/store/Clean.app" --json > "$tmp/j" ||
     { cat "$tmp/j"; fail "vPod Play store bundle was rejected"; }
 python3 - "$tmp/j" <<'PY'
@@ -324,6 +327,17 @@ if "$check" --target macos --variant direct --path "$tmp/direct/NoGames.app" > "
 fi
 grep -q 'homebrew-games' "$tmp/out" || { cat "$tmp/out"; fail "missing preinstalled games were not named"; }
 ok "direct bundle without the preinstalled homebrew games is refused"
+
+# vPod Play store: boots RepriseOS, so its store copy names RepriseOS as the
+# default guest and it carries the homebrew catalogue.
+make_store "$tmp/playstore/Rb.app"
+R="$tmp/playstore/Rb.app/Contents/Resources/vpod"
+echo '{"entries": [{"id": "2048", "name": "2048"}]}' > "$R/platform/macos/.build/games-homebrew.json"
+if "$check" --target macos --variant appstore --flavour vpod-play --path "$tmp/playstore/Rb.app" > "$tmp/out" 2>&1; then
+    fail "vPod Play store bundle naming Rockbox as the default guest was accepted"
+fi
+grep -q 'store-copy-default-guest' "$tmp/out" || { cat "$tmp/out"; fail "Rockbox default in vPod Play store was not named"; }
+ok "vPod Play store bundle that still boots Rockbox is refused"
 
 # Unknown variant is a usage error (exit 2), not a silent pass.
 set +e

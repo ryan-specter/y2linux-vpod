@@ -16,6 +16,7 @@ import {
   statsFromTimestamps,
   compareToBaseline,
   classifyProgressText,
+  detectPanic,
   REQUIRED_PROVENANCE_FILES,
 } from "../web_smoke.mjs";
 
@@ -167,6 +168,21 @@ test("classifyProgressText recognises percent, speed, ETA and byte counters", ()
   assert.equal(classifyProgressText("Starting 2048…"), null);
   assert.equal(classifyProgressText(""), null);
   assert.equal(classifyProgressText("ETA 12 s").eta, true);
+});
+
+test("detectPanic recognises the shared-core fault lines and extracts DFAR/pc", () => {
+  const logs = [
+    { text: "st pc=00001d6c ... asleep" },
+    { text: "s5l8702: fault state DFAR 0xea00002a DFSR 0x00000005 (read)" },
+    { text: "s5l8702: unmapped read 0xea00002a (page 0xea000000) val=0x00000000 pc 0x0817b444" },
+  ];
+  const p = detectPanic(logs);
+  assert.equal(p.detected, true);
+  assert.equal(p.dfar, "0xea00002a");
+  assert.equal(p.pc, "0x0817b444");
+  assert.ok(p.lines.length >= 2);
+  assert.equal(detectPanic([{ text: "cpu: host interpreter" }]).detected, false);
+  assert.equal(detectPanic([]).detected, false);
 });
 
 test("web-smoke.sh skips the 8 native matrix hosts with a reason", async () => {

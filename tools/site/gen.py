@@ -19,18 +19,20 @@ RELEASE_REPO = 'https://github.com/ryan-specter/y2linux-vpod'
 RELEASE_URL = '%s/releases/tag/%s' % (RELEASE_REPO, RELEASE_TAG)
 RELEASE_FILE = '%s/releases/download/%s/' % (RELEASE_REPO, RELEASE_TAG)
 # (platform key for get.js, label, asset file name in the release)
+# Only the platforms whose builds are tested and shown (owner 09:41Z: the Windows and
+# Linux builds are not tested; they come back here when they are).
 GET_BUILDS = (
     ('macos', 'macOS', 'vPod-macOS-universal-0.10.1-20270102T0243Z.dmg'),
-    ('windows', 'Windows', 'vPod-Windows-x64-0.10.1-20270102T0438Z.zip'),
-    ('linux', 'Linux', 'vPod-Linux-x64-0.10.1-20270102T0438Z.tar.gz'),
     ('android', 'Android', 'vPod-Android-arm64-v7a-0.10.1-20270102T0406Z-full.apk'),
 )
 # "Use On Web": the public browser port (the static app bundle under www/vpod/web/, copied by the web lane).
-WEB_PORT_URL = 'https://ryan-specter.github.io/y2linux-vpod/vpod/web/'
+# Unset while the web guest is broken (owner 09:41Z: hide the web build until it works):
+# set the URL back to re-enable the Use On Web buttons everywhere.
+WEB_PORT_URL = ''
 ISSUES_URL = 'https://github.com/ryan-specter/y2linux-vpod/issues/new'
 
 def get_files():
-    """The named files, one per platform: the explicit Mac, Windows, Linux and Android downloads next to the Get it button."""
+    """The named files, one per tested platform: the explicit macOS and Android downloads next to the Get it button."""
     items = ['<a href="%s%s"><strong>%s</strong> %s</a>' % (RELEASE_FILE, name, label, name) for key, label, name in GET_BUILDS]
     items.append('<a href="%s">All preview releases</a>' % RELEASE_URL)
     return '<p class="get-files"><strong>Download by platform:</strong> ' + ' · '.join(items) + '</p>'
@@ -52,7 +54,7 @@ def get_footer():
 END_GROUPS = [
     ('Firmwares and players', [('repriseos/', 'RepriseOS'), ('rockbox/', 'Rockbox'), ('ipod-classic/', 'iPod classic'), ('lxde/', 'Iridium Full desktop'), ('repriseos/extensions/', 'All extensions'), ('classy/', 'Classy compared'), ('cost/', 'Restomod cost')]),
     ('Guides', [('guide/repriseos/', 'Getting started'), ('guide/', 'All first steps'), ('guide/rockbox/', 'Rockbox first steps'), ('games/', 'Games'), ('games/clickwheel/', 'Click-wheel game archive'), ('downloads/', 'Downloads and resources'), ('everyday/', 'Everyday tasks'), ('controls/', 'Every button'), ('finding-your-way/', 'Every menu'), ('sync/', 'Your music'), ('troubleshooting/', 'Troubleshooting'), ('troubleshooting/usb/', 'Slow USB transfers')]),
-    ('vPod on your device', [('vpod/y2/', 'vPod on the Y2'), ('vpod/mac/', 'vPod on a Mac'), ('vpod/android/', 'vPod on Android'), ('vpod/windows/', 'vPod on Windows'), ('vpod/linux/', 'vPod on Linux'), ('vpod/ios/', 'vPod on iPhone and iPad'), ('vpod/web/', 'vPod Web Preview'), ('vpod/y2linux/', 'vPod on Y2Linux')]),
+    ('vPod on your device', [('vpod/y2/', 'vPod on the Y2'), ('vpod/mac/', 'vPod on a Mac'), ('vpod/android/', 'vPod on Android'), ('vpod/ios/', 'vPod on iPhone and iPad'), ('vpod/y2linux/', 'vPod on Y2Linux')]),
     ('The project', [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('days/', 'A week with it'), ('examples/', 'Everyday examples'), ('how-it-was-built/', 'How it was made'), ('progress/', 'What works so far'), ('get/', 'How to get it'), ('developers/', 'For developers'), ('credits/', 'People')]),
 ]
 def bar(up, here):
@@ -178,7 +180,7 @@ if __name__ == '__main__':
         # www/vpod/web/index.html is the Web Preview app's shell, owned by the
         # web lane: no gen page and no sitemap entry for it. The describe page
         # at vpod/web/about/ stays listed.
-        if 'index.html' in files and rel != 'vpod/web':
+        if 'index.html' in files and rel != 'vpod/web' and not rel.startswith('vpod/web/'):
             pages.append(SITE if rel == '.' else SITE + rel + '/')
     pages.sort(key=lambda u: (u != SITE, u))
     with open(os.path.join(OUT, 'sitemap.xml'), 'w') as f:

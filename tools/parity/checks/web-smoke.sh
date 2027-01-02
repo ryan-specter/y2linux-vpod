@@ -50,6 +50,9 @@ seconds=${VPOD_WEB_SECONDS:-}
 game=${VPOD_WEB_GAME:-}
 game2=${VPOD_WEB_GAME2:-}
 chrome=${VPOD_WEB_CHROME:-}
+timeout_game=${VPOD_WEB_TIMEOUT_GAME:-}
+timeout_boot=${VPOD_WEB_TIMEOUT_BOOT:-}
+timeout_step=${VPOD_WEB_TIMEOUT_STEP:-}
 headed=0
 keep=0
 
@@ -72,6 +75,12 @@ while [ $# -gt 0 ]; do
         --game2=*) game2=${1#*=}; shift ;;
         --chrome) [ $# -ge 2 ] || { echo "web-smoke: --chrome needs a value" >&2; exit 2; }; chrome=$2; shift 2 ;;
         --chrome=*) chrome=${1#*=}; shift ;;
+        --timeout-game) [ $# -ge 2 ] || { echo "web-smoke: --timeout-game needs a value" >&2; exit 2; }; timeout_game=$2; shift 2 ;;
+        --timeout-game=*) timeout_game=${1#*=}; shift ;;
+        --timeout-boot) [ $# -ge 2 ] || { echo "web-smoke: --timeout-boot needs a value" >&2; exit 2; }; timeout_boot=$2; shift 2 ;;
+        --timeout-boot=*) timeout_boot=${1#*=}; shift ;;
+        --timeout-step) [ $# -ge 2 ] || { echo "web-smoke: --timeout-step needs a value" >&2; exit 2; }; timeout_step=$2; shift 2 ;;
+        --timeout-step=*) timeout_step=${1#*=}; shift ;;
         --headed) headed=1; shift ;;
         --keep) keep=1; shift ;;
         *) echo "web-smoke: unknown argument: $1" >&2; exit 2 ;;
@@ -135,6 +144,9 @@ set -- --host "$host" --out "$out" --root "$root" --url "$url"
 [ -n "$game" ] && set -- "$@" --game "$game"
 [ -n "$game2" ] && set -- "$@" --game2 "$game2"
 [ -n "$chrome" ] && set -- "$@" --chrome "$chrome"
+[ -n "$timeout_game" ] && set -- "$@" --timeout-game "$timeout_game"
+[ -n "$timeout_boot" ] && set -- "$@" --timeout-boot "$timeout_boot"
+[ -n "$timeout_step" ] && set -- "$@" --timeout-step "$timeout_step"
 [ "$headed" = 1 ] && set -- "$@" --headed
 [ "$keep" = 1 ] && set -- "$@" --keep
 

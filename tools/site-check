@@ -224,9 +224,9 @@ def main():
     for base, _, files in os.walk(WWW):
         rel = os.path.relpath(base, WWW).replace(os.sep, "/")
         # The Web Preview bundle root (www/vpod/web) and everything under it is
-        # the web lane's own app code, except vpod/web/about/, which is gen copy
-        # and stays checked like any other site page.
-        if (rel == "vpod/web" or rel.startswith("vpod/web/")) and not rel.startswith("vpod/web/about"):
+        # the web lane's own app code; the gen describe page that used to live at
+        # vpod/web/about/ is unpublished (owner 09:41Z).
+        if rel == "vpod/web" or rel.startswith("vpod/web/"):
             continue
         for name in files:
             if not name.endswith((".css", ".js", ".json", ".html", ".md")):

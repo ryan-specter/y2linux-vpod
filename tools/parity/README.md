@@ -46,7 +46,12 @@ tools/parity/run --list
 
 Host ids (matrix columns, always in this order):
 
-`macos`, `linux`, `windows`, `android`, `ios`, `iridium-y2`, `y2reborn-sdk`, `y1`
+`macos`, `linux`, `windows`, `android`, `ios`, `iridium-y2`, `y2reborn-sdk`, `y1`, `web`
+
+The `web` column is filled by `tools/parity/checks/web-smoke.sh` when
+`VPOD_WEB_URL` and `VPOD_WEB_PROVENANCE` are set (see
+`tools/parity/checks/web/README.md`); without them the module skips with that
+reason. Other check modules skip the `web` host unless they support it.
 
 Matrix rows (always in this order):
 
@@ -103,7 +108,7 @@ tools/parity/checks/<name>.sh --host <host-id> --out <dir>
 ```
 
 - Working directory: repository root.
-- `--host` is one of the 8 host ids.
+- `--host` is one of the 9 host ids (`web` is the browser/WASM host; `web-smoke` measures it).
 - `--out` is the harness output directory (`tools/parity/.out` by default).
 - The module writes exactly one file: `<out>/<name>-<host>.json`.
 

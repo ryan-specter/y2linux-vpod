@@ -50,15 +50,36 @@ patch `~/.capy/work/vpod67/handoff/android-790c4095-patch.diff` (sha256 `0523598
   … mode=performance`; guest main menu rendered (Music/Videos/Photos/Podcasts/Extras/Voice Memos/Settings,
   4 Songs) with battery passthrough icon; games preinstalled on the drive; no OS PANIC / FATAL / app ANR.
   Screenshot: `~/.capy/artifacts/captain-christopher-cross-platform/renders/VPOD-67/android-emulator-boot3.png`.
+- **Play APK boot verified too:** installed over the direct build on the same emulator, COLD 1.19 s, logcat
+  `starting classic runner: body=…/files/reprise.bin … mode=performance`, guest main menu rendered
+  (`renders/VPOD-67/android-emulator-play-boot.png`), no OS PANIC / FATAL / app ANR — the store-play build boots
+  RepriseOS internally, not Rockbox.
 - **Not verified:** physical phone / Titan 2; wheel, Get More install, games launch and video runtime beyond the
-  boot frame; `armeabi-v7a` device boot; Play APK boot (running as this note is written; follow-up will say).
+  boot frame; `armeabi-v7a` device boot.
+
+## Landed on platform/android (00:15Z)
+
+Commit **6489be0c509515f3c69b5d494e3941e4546b39a5** "Android: bundle PodBox + click-wheel catalog, check bundle
+policy on direct builds", on top of `613e6889` (23:52Z snapshot, which already carried the play-flavour support and
+the master `check-bundle.py`), pushed non-force; `git ls-remote origin platform/android` = `6489be0c…`.
+Changes: `platform/android/build.sh` direct builds require + stage rockbox/rockpod/podbox and
+`catalog-clickwheel.tsv`, copy them + `homebrew.json` into the APK, and run `check-bundle.py` for direct and play
+(`--flavour vpod-play`); `SystemsTest.java` covers `playFlavour`, `defaultFile(store, play)` and
+`storeImportRequired`. Verified on the landed tree: 9 host tests PASS, javac clean, direct build PASS
+`android/direct` 8/8 (APK 2b434de3…), play build PASS `android/play (store-play)` 10/10 (APK e4db864d…).
+
+## Live on release v0.10.0 (verified 00:52Z)
+
+Release `v0.10.0` ("vPod 0.10.0 preview — 2027-01-02 00:43 UTC") carries both Android assets; uploaded by VPOD-85
+at the 00:43:39Z reset. Re-downloaded from `/releases/download/v0.10.0/<name>` and SHA-256 + size matched the local
+files: full `17d7831d…f41d` (101,875,735 B), play `7f099060…b4ef` (101,871,815 B). `SHA256SUMS` (1,727 B,
+`d0e8a0d7…`) lists both lines with version / build / commit / size metadata. Local APK copies deleted after
+verification; provenance and patches remain in `~/.capy/work/vpod67/handoff/` and
+`~/.capy/artifacts/captain-christopher-cross-platform/handoffs/VPOD-67/`.
 
 ## Needs
 
-- VPOD-85: queue `vPod-Android-arm64-v7a-0.10.0-20270101T2220Z-full.apk` (and the `-play` APK if the Play variant
-  belongs on v0.10.0) for release **v0.10.0**; VPOD-74: index both lines with version / build time / commit / size / sha256.
-- Land the patch (`android-790c4095-patch.diff`) on `platform/android` (or tell me to) so future builds carry
-  PodBox + catalog + play-store flavour without the local overlay.
+- None blocking. VPOD-74 is archived, so index lines went via VPOD-85 (already in `SHA256SUMS` + release body).
 - Follow-up feature gap (not blocking): store-play homebrew catalog install/update in-app and the Play shelf
   homebrew-only list still belong to VPOD-76/VPOD-33.
 

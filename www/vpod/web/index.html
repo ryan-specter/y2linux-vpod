@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>vPod Web — the iPod Classic, in a browser tab</title>
-<meta name="description" content="vPod runs iPod Classic firmware and click-wheel games in your browser: vPod Play boots a game straight away; vPod is the full iPod. Everything is bundled — nothing to install." />
+<meta name="description" content="vPod runs iPod Classic firmware and click-wheel games in your browser: the full iPod with firmware and drive, bundled — nothing to install." />
 <meta name="theme-color" content="#b9e628" />
 <link rel="stylesheet" href="styles.css" />
 </head>
@@ -12,10 +12,6 @@
 
 <header class="bar">
   <div class="wordmark">vPod<span class="tag">web</span></div>
-  <nav class="xp-switch" aria-label="Experience">
-    <button data-xp="play" aria-pressed="true">vPod Play</button>
-    <button data-xp="vpod" aria-pressed="false">vPod</button>
-  </nav>
   <div class="bar-right">
     <span class="lamp-status"><i class="lamp" id="lamp"></i><span id="statusText">off</span></span>
     <nav class="donate-mini" aria-label="Support the projects">
@@ -55,8 +51,8 @@
     </div>
 
     <div class="device-side">
-      <!-- vPod Play: the shelf is the whole screen -->
-      <section class="pane" id="pane-play">
+      <!-- vPod Play is hidden on the website until it works there. -->
+      <section class="pane" id="pane-play" hidden>
         <header class="pane-head">
           <h2>Game shelf</h2>
           <p>Pick a game — it downloads with the progress bar below, unpacks in the
@@ -66,7 +62,7 @@
       </section>
 
       <!-- vPod: firmware + drive -->
-      <section class="pane" id="pane-vpod" hidden>
+      <section class="pane" id="pane-vpod">
         <header class="pane-head">
           <h2>Bring up the iPod</h2>
           <p>Pick the firmware and the drive. Everything else is streamed in with
@@ -102,8 +98,7 @@
           <p class="note" id="driveNote">The demo store streams into the browser's own storage
              (OPFS) with progress; an assigned folder streams from disk with no copy at all.</p>
           <button id="bootBtn" class="primary">Power on</button>
-          <p class="note">vPod boots the whole iPod: music, videos, photos, games, settings.
-             For games only, use vPod Play — it is the other tab.</p>
+          <p class="note">vPod boots the whole iPod: music, videos, photos, games, settings.</p>
         </div>
       </section>
     </div>

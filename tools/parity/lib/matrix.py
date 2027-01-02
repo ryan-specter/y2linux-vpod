@@ -20,6 +20,7 @@ HOSTS = [
     "iridium-y2",
     "y2reborn-sdk",
     "y1",
+    "web",
 ]
 
 ROWS = [

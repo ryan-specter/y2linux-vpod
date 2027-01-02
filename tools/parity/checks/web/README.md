@@ -112,6 +112,7 @@ measurement is taken.
 | `--chrome PATH` | `VPOD_WEB_CHROME` | Chrome/Chromium executable |
 | `--headed` | — | headed Chrome |
 | `--keep` | — | keep the temporary Chrome profile |
+| `--timeout-game MS` / `--timeout-boot MS` / `--timeout-step MS` | `VPOD_WEB_TIMEOUT_GAME` / `VPOD_WEB_TIMEOUT_BOOT` / `VPOD_WEB_TIMEOUT_STEP` | step timeouts (defaults 180000 / 120000 / 30000) |
 | — | `VPOD_WEB_HELPER_EXT` | force helper extension id(s), comma-separated |
 
 ## Tests
@@ -121,9 +122,10 @@ node --test tools/parity/checks/web/tests/test_web_smoke.mjs
 node --test tools/parity/checks/web/tests/test_web_smoke_e2e.mjs
 ```
 
-`test_web_smoke.mjs` covers provenance parsing/verification (including a
-build that changes mid-check), fps stats, baseline comparison, progress-text
-classification, shell skip/fail contract and harness discovery.
+`test_web_smoke.mjs` (14 tests) covers provenance parsing/verification
+(including a build that changes mid-check), fps stats, baseline comparison,
+progress-text classification, guest-panic detection, shell skip/fail contract
+and harness discovery.
 `test_web_smoke_e2e.mjs` serves a mock web app (`tests/mock/`) and runs the
 whole module in real headless Chrome: boot, wheel drag, fps, Play
 stage/auto-launch/Back To Games/second launch/guest exit, progress/ETA,

@@ -3,7 +3,8 @@ import os
 DOC = 'https://github.com/ryan-specter/y2linux-vpod/blob/main/docs/'
 # The release and web-port links, for the page copy (the buttons live at the top of gen.py).
 RELEASE_URL = 'https://github.com/ryan-specter/y2linux-vpod/releases/tag/v0.10.0'
-WEB_PORT_URL = 'https://ryan-specter.github.io/y2linux-vpod/vpod/web/'
+# Unset while the web guest is broken (owner 09:41Z); matches WEB_PORT_URL in gen.py.
+WEB_PORT_URL = ''
 # The download row (get_buttons) and the release links (RELEASE_URL, RELEASE_FILE, GET_BUILDS, WEB_PORT_URL) live at the top of gen.py.
 
 def phone(src, w, h, alt, cap='', up='../../assets/'):
@@ -261,14 +262,14 @@ page('vpod/', 'vPod: the iPod Classic emulator for the Innioasis Y2', 'vPod is a
 lead('The hardware layer.', 'vPod is an iPod Classic emulator. It recreates the iPod classic’s board in software so iPod firmware runs natively on the Y2.',
      phone_stage(y2('wheel/now-0.png', 480, 360, 'Now Playing on the iPod software running on vPod, the iPod Classic emulator'),
                  phone('app-android-main.png', 1080, 2340, 'A mockup of the vPod app on an Android phone: the iPod Classic body, the iPod main menu on its screen, and the touch wheel below', up='../assets/'),
-                 'The same vPod app on an Android phone: the iPod Classic body, its screen and the touch wheel on your finger. The phone frame is a drawn mockup around a real capture of the app; the desktop apps, the web build and the Y2 run the same iPod underneath.'),
+                 'The same vPod app on an Android phone: the iPod Classic body, its screen and the touch wheel on your finger. The phone frame is a drawn mockup around a real capture of the app; the desktop apps and the Y2 run the same iPod underneath.'),
      go=get_buttons()) +
 scene('night', '<h2 class="left">They speak the same&nbsp;language.</h2><div class="right big"><p>Here is the lucky part. The chip inside the iPod classic and the chip inside the Y2 come from the same family. A sentence written for one makes sense to the other.</p><p>So nothing is translated. The iPod’s program runs on the Y2’s processor directly, at full speed, word for word as Apple wrote it.</p></div>') +
 scene('yellow', '<div class="left"><h2>Then it reaches for something.</h2><p class="big">A program doesn’t only think. It touches things: the screen, the wheel, the disk. And the moment the iPod’s software reaches out, its hand closes on nothing, because none of those parts are here.</p><p class="big">That is where vPod stands.</p></div><dl class="talk off"><div><dt>“Draw this picture.”</dt><dd>vPod carries it to the Y2’s own screen, dot by dot.</dd></div><div><dt>“Read song number 212.”</dt><dd>It fetches the right piece of your memory card and calls it a hard disk.</dd></div><div><dt>“Send this to the headphone chip.”</dt><dd>It hands the sound to Linux, which knows where your headphones are.</dd></div><div><dt>“Somebody plugged in a cable.”</dt><dd>It lets the iPod do the talking. The computer hears an iPod because it is one.</dd></div></dl>') +
 scene('pink', '<h2>Four storeys, one&nbsp;song.</h2><ul class="layers"><li data-poster="paper"><strong>The iPod</strong><span>Apple’s software, RepriseOS or Rockbox. It believes everything it is told.</span></li><li data-poster="yellow"><strong>vPod</strong><span>Plays every part of an iPod’s circuit board that isn’t the processor.</span></li><li data-poster="violet"><strong>Iridium and Linux</strong><span>Run the real screen, the real wheel, Wi-Fi, Bluetooth, the card and the battery.</span></li><li data-poster="night"><strong>The Y2</strong><span>Metal, glass and a wheel. The only thing here you can drop.</span></li></ul>') +
 scene('cyan', '<div class="left"><h2>Fast enough for real-time&nbsp;audio.</h2><p class="big">Every hardware register read traps briefly into vPod. Early builds ran with Linux’s <code>user_debug=31</code> logging enabled, which wrote a full register dump on every trap and dragged playback down to one-seventh speed.</p><p class="big">Disabling that kernel logging dropped each trap from 155 microseconds to 4 microseconds and brought real-time audio back.</p></div>') +
 scene('lime', '<h2 class="off">It never takes&nbsp;sides.</h2><div class="off big"><p>vPod copies the machine and never the person using it. It stands on the shared research of <a href="https://github.com/davidmonterocrespo24/qemu-ipod-classic">qemu-ipod-classic</a>, <a href="https://github.com/spirk0/retailos-y1">retailos-y1</a>, <a href="https://github.com/xXJSONDeruloXx/fliwheel">fliwheel</a>, and <a href="https://github.com/daniel5151/clicky">clicky</a>, and has no idea whether it is talking to Apple’s software, to RepriseOS or to Rockbox. It never edits any of them to make its own life easier. If one of them asks a question an iPod would answer, vPod answers it.</p><p>When it gets an answer wrong, that’s our bug, and we go and find it. <a href="../how-it-was-built/">Some of those hunts are good stories.</a></p></div>') +
-scene('violet', '<h2 class="left">It runs on more than the&nbsp;Y2.</h2><div class="right big"><p>The same iPod, the same firmware, on the devices you already own. Each one has its own page, because each one holds the wheel differently.</p><ul class="hosts"><li><a href="y2/">On the Y2</a></li><li><a href="mac/">On a Mac</a></li><li><a href="android/">On Android</a></li><li><a href="windows/">On Windows</a></li><li><a href="linux/">On Linux</a></li><li><a href="ios/">On iPhone and iPad</a></li><li><a href="y2linux/">On Y2Linux</a></li><li><a href="web/">In a browser</a></li></ul></div>') +
+scene('violet', '<h2 class="left">It runs on more than the&nbsp;Y2.</h2><div class="right big"><p>The same iPod, the same firmware, on the devices you already own. Each one has its own page, because each one holds the wheel differently.</p><ul class="hosts"><li><a href="y2/">On the Y2</a></li><li><a href="mac/">On a Mac</a></li><li><a href="android/">On Android</a></li><li><a href="ios/">On iPhone and iPad</a></li><li><a href="y2linux/">On Y2Linux</a></li></ul></div>') +
 onward('cyan', 'sync/', 'It even fools your computer.', 'Plug it in.'))
 
 # --- vPod on each device it runs on ---
@@ -396,9 +397,8 @@ lead('An iPod in your&nbsp;pocket.', 'The phone you already carry runs the iPod 
 onward('cyan', '../windows/', 'The same iPod on a big screen.', 'vPod on Windows'))
 
 page('vpod/windows/', 'Using vPod on Windows', 'vPod, the iPod Classic emulator, on Windows: the Quick Menu, Trackpad Wheel Mode, Mouse Lock, touch screens and your PC battery in the guest.', 'cyan',
-lead('An iPod on the&nbsp;PC.', 'The Windows build runs the same iPod Classic in its own window, with the wheel mapped to your trackpad, a touch screen or the mouse.', img('wheel/main-0.png', 480, 360, 'The RepriseOS main menu as the guest draws it', up='../../assets/'), go=get_buttons()) +
+lead('An iPod on the&nbsp;PC.', 'The Windows build runs the same iPod Classic in its own window, with the wheel mapped to your trackpad, a touch screen or the mouse.', img('wheel/main-0.png', 480, 360, 'The RepriseOS main menu as the guest draws it', up='../../assets/')) +
 '''<article class="read">
-<p class="small"><strong>Close to ready.</strong> A Windows build is on the <a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/v0.10.0">v0.10.0 release</a> (<code>vPod-Windows-x64-0.10.1-20270102T0438Z.zip</code>), and it has not been run on a Windows PC yet, so treat this page as the plan it is built to. The build is the host only: it opens the window, but it does not carry a runner yet (the runner does not cross-compile with the Windows toolchain so far), so the iPod cannot start until one is supplied with <code>VPOD_RUNNER</code>. <a href="../../developers/">For developers</a> says where the source lives.</p>
 <h2>The window</h2>
 <p>A borderless iPod Classic with a bar on top: the <strong>Hold</strong> switch, the firmware pill (<strong>RepriseOS</strong> first, then Rockbox, iPod Classic OS 2.0.5, PodBox or RockPod), a <strong>+</strong> for Get More, the speaker with a volume slider of its own, a battery pill, settings and close. <strong>Performance</strong> and <strong>Accurate</strong> modes sit in the same menus. A right-click anywhere (or <kbd>F10</kbd>) opens the Quick Menu: switch the firmware, choose the mode, toggle Hold, sync your music folder, Get More, battery passthrough, and the acrylic look of the window itself.</p>
 <h2>The wheel</h2>
@@ -411,9 +411,9 @@ lead('An iPod on the&nbsp;PC.', 'The Windows build runs the same iPod Classic in
 onward('pink', '../linux/', 'And on Linux, the same again.', 'vPod on Linux'))
 
 page('vpod/linux/', 'Using vPod on Linux and Alpine', 'vPod, the iPod Classic emulator, on Linux desktops and on Alpine armv7: the folder drive, importing music, the Quick Menu and battery passthrough.', 'violet',
-lead('The same iPod, on your own&nbsp;terms.', 'On a Linux desktop the iPod runs in a window that follows your theme. On Alpine, it is a package for small ARM boards.', img('wheel/main-0.png', 480, 360, 'The RepriseOS main menu as the guest draws it', up='../../assets/'), go=get_buttons()) +
+lead('The same iPod, on your own&nbsp;terms.', 'On a Linux desktop the iPod runs in a window that follows your theme. On Alpine, it is a package for small ARM boards.', img('wheel/main-0.png', 480, 360, 'The RepriseOS main menu as the guest draws it', up='../../assets/')) +
 '''<article class="read">
-<p class="small">A Linux x86-64 build is on the <a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/v0.10.0">v0.10.0 release</a> (<code>vPod-Linux-x64-0.10.1-20270102T0438Z.tar.gz</code>): unpack it and run <code>./vpod-host</code>. It needs glibc 2.36 or later, SDL2 and FAAD2. Its self-test passes, and its runner has booted RepriseOS in the test bench; a run on a native Linux desktop (live window, sound, the file pickers) is still to come. An Alpine armv7 package is in this site's <a href="../../downloads/#apk">apk repository</a> for updates on the device, and <a href="../../developers/">For developers</a> says where the source lives and how it is built.</p>
+<p class="small">An Alpine armv7 package is in this site's <a href="../../downloads/#apk">apk repository</a> for updates on the device, and <a href="../../developers/">For developers</a> says where the source lives and how it is built.</p>
 <h2>On a Linux desktop</h2>
 <p>Build it with <code>make -C platform/linux</code> and run <code>vpod-host</code>. With SDL2 installed you get the windowed iPod; without it, the same host runs headless. The window follows your desktop’s light or dark theme (GTK and Plasma are read), and the toolbar carries the Hold switch, the firmware pill, the <strong>+</strong> for Get More, the speaker with its own volume slider, a battery pill and settings.</p>
 <p>The iPod’s disk is a folder: <code>~/.local/share/vpod/drive</code> by default, or any folder you point it at. <code>vpod-host --sync</code> copies MP3, M4A, M4B, WAV and AIFF files in and writes the iPod’s library; <code>--import</code> adds more later. The guest writes its changes straight back into that folder.</p>
@@ -438,19 +438,6 @@ lead('Not in your pocket&nbsp;yet.', 'The iPhone and iPad build exists and boots
 </ul>
 </article>''' +
 onward('violet', '../y2linux/', 'And back where it started.', 'vPod on Y2Linux'))
-
-page('vpod/web/about/', 'vPod Web Preview: the iPod Classic emulator in a browser tab', 'vPod Web Preview runs the iPod Classic emulator in the browser: vPod Play for the click-wheel games and the full vPod with firmware and drive, streamed as you play. No install.', 'cyan',
-lead('An iPod in a browser&nbsp;tab.', 'The same iPod Classic emulator, running in the browser as WebAssembly. Nothing to install: the page opens, and the wheel is there. <a href="' + WEB_PORT_URL + '">Use On Web</a> opens the preview.', img('wheel/main-0.png', 480, 360, 'The RepriseOS main menu as the guest draws it', up='../../../assets/'), go=get_buttons()) +
-'''<article class="read">
-<p class="small"><strong>Preview.</strong> vPod Web Preview is live at <a href="''' + WEB_PORT_URL + '''">''' + WEB_PORT_URL + '''</a>, and it is a preview: <strong>the guest resets about twenty seconds after it boots</strong> (a defect being fixed in the shared core). The game shelf and the launch loop work.</p>
-<h2>vPod Play, the default&nbsp;tab</h2>
-<p>The preview opens on <strong>vPod Play</strong>: pick a game, watch the loading screen, and it plays on the wheel. The games are the Click Wheel Games Preservation Project packages, streamed from this project’s repository as you pick them; the <a href="../../../games/clickwheel/">archive page</a> lists every one with its icon, artwork, developer and version.</p>
-<h2>The vPod&nbsp;tab</h2>
-<p>Switch to the <strong>vPod</strong> tab for the whole iPod Classic emulator: your chosen firmware and your drive folder, with everything streamed as you play and an estimate of what is still coming. There is nothing to install, and nothing to download first.</p>
-<h2>What it is</h2>
-<p>The emulator runs as WebAssembly: the same iPod Classic machine that runs on the Y2, a Mac, a Windows PC or a phone. The click wheel is on the page, worked with a finger or a mouse.</p>
-</article>''' +
-onward('night', '../', 'That is every place it runs.', 'Back to vPod'))
 
 page('vpod/y2linux/', 'Using vPod on Y2Linux and Y2Reborn', 'vPod, the iPod Classic emulator, as an app for Y2Linux and Y2Reborn instead of inside Iridium: the drive on the microSD, USB passthrough and the Quick Menu.', 'violet',
 lead('An app, not the whole&nbsp;player.', 'On Y2Linux and Y2Reborn, vPod runs as one app among others: your drive on the memory card, your computer still seeing an iPod, and the rest of the system left alone.', img('wheel/main-0.png', 480, 360, 'The RepriseOS main menu as the guest draws it', up='../../assets/'), go=get_buttons()) +

@@ -10,7 +10,7 @@ Usage:
     tools/parity/run [options]
 
 Options:
-    --hosts IDS        comma-separated host ids (default: all 8 hosts)
+    --hosts IDS        comma-separated host ids (default: all hosts)
     --checks NAMES     comma-separated check names (default: all discovered)
     --out DIR          output directory (default: tools/parity/.out)
     --quick            fast mode: built-in host checks skip build/boot phases;

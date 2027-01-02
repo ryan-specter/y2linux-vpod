@@ -183,6 +183,26 @@ export function classifyProgressText(text) {
   return { text: s.slice(0, 200), pct, speed, eta, bytes };
 }
 
+/* Guest panic detection from the runner log lines the page prints. The wasm
+ * runner logs `fault state DFAR 0x…` / `unmapped read 0x… pc 0x…` when the
+ * guest faults (e.g. the known ~20 s shared-core fault, DFAR 0xea00002a
+ * pc 0x0817b444) and the guest then shows the OS PANIC screen. */
+export function detectPanic(lines) {
+  const out = { detected: false, dfar: null, pc: null, lines: [] };
+  for (const item of lines || []) {
+    const text = String((item && item.text) || item || "");
+    if (/fault state DFAR|unmapped read|OS PANIC|software reset requested/i.test(text)) {
+      out.detected = true;
+      const dfar = text.match(/DFAR\s+(0x[0-9a-f]+)/i) || text.match(/unmapped read\s+(0x[0-9a-f]+)/i);
+      const pc = text.match(/\bpc\s+(0x[0-9a-f]+)/i);
+      if (dfar && !out.dfar) out.dfar = dfar[1].toLowerCase();
+      if (pc && !out.pc) out.pc = pc[1].toLowerCase();
+      if (out.lines.length < 6) out.lines.push(text.slice(0, 240));
+    }
+  }
+  return out;
+}
+
 /* ------------------------------------------------------------------ */
 /* page telemetry (injected at document start in every navigation)     */
 /* ------------------------------------------------------------------ */
@@ -264,8 +284,9 @@ function installTelemetry() {
       w.postMessage = function (msg, ...rest) {
         try {
           if (msg && msg.type === "input") {
+            const field = msg.bytes ? "bytes" : (msg.input ? "input" : "none");
             const bytes = msg.bytes || msg.input || [];
-            t.inputs.push({ t: performance.now(), bytes: Array.from(bytes) });
+            t.inputs.push({ t: performance.now(), field, bytes: Array.from(bytes) });
             if (t.inputs.length > 8000) t.inputs.splice(0, 2000);
           } else if (msg && msg.type === "boot") {
             const disk = msg.disk || {};
@@ -643,19 +664,21 @@ async function main(argv) {
     const res = await fetch(new URL("assets/manifest.json", baseUrl), { cache: "no-store" });
     if (res.ok) manifest = await res.json();
   } catch (err) { await log("manifest fetch failed: " + err.message); }
-  if (manifest) {
-    await writeJson(join(evDir, "served-manifest.json"), manifest);
+  {
+    if (manifest) await writeJson(join(evDir, "served-manifest.json"), manifest);
     const baseline = new Set([
       "album-artists", "appearance", "better-keyboard", "clicker-modes", "dsp", "equalizer",
       "eu-volume-limit", "extension-info", "file-info", "folder-sync", "homebrew",
       "iridium-credits-help", "playback-queue", "voice-memos", "play-launcher", "play-usb-debug",
     ]);
-    const exts = (manifest.extensions || []).map(String);
+    const exts = manifest ? (manifest.extensions || []).map(String) : [];
     const forced = String(process.env.VPOD_WEB_HELPER_EXT || "").split(",").map((s) => s.trim()).filter(Boolean);
     const scan = Array.from(new Set([...exts.filter((e) => /play|menu|guard|divert|helper/i.test(e)), "play-launcher", ...forced]));
     for (const id of scan) {
       try {
-        const bytes = new Uint8Array(await (await fetch(new URL(`assets/extensions/${id}.rvx`, baseUrl), { cache: "no-store" })).arrayBuffer());
+        const res = await fetch(new URL(`assets/extensions/${id}.rvx`, baseUrl), { cache: "no-store" });
+        if (!res.ok) { helperProbe.strings[id] = { error: `HTTP ${res.status}` }; continue; }
+        const bytes = new Uint8Array(await res.arrayBuffer());
         const ascii = Buffer.from(bytes).toString("latin1");
         const strings = ascii.match(/[ -~]{4,}/g) || [];
         const hits = Array.from(new Set(strings.filter((s) => /divert|non-games|games menu|menu_guard|menu guard|redirect.*games|games.*redirect/i.test(s)))).slice(0, 40);
@@ -671,7 +694,7 @@ async function main(argv) {
     for (const id of forced) {
       if (!helperProbe.candidates.some((c) => c.id === id)) helperProbe.candidates.push({ id, hits: ["VPOD_WEB_HELPER_EXT"] });
     }
-    await log(`served extensions: ${exts.join(", ")}; playLauncher=${manifest.playLauncher || "(none)"}; helper candidates: ${helperProbe.candidates.map((c) => c.id).join(", ") || "(none)"}`);
+    await log(`served extensions: ${exts.length ? exts.join(", ") : "(no assets/manifest.json)"}; playLauncher=${manifest ? (manifest.playLauncher || "(none)") : "n/a"}; helper candidates: ${helperProbe.candidates.map((c) => c.id).join(", ") || "(none)"}`);
   }
 
   /* ---- 3. baseline ---- */
@@ -919,16 +942,23 @@ async function main(argv) {
     let vpodBootStarted = null;
     {
       const t0 = Date.now();
+      let fallbackClicked = false;
       while (Date.now() - t0 < 20000) {
         const ui = await uiState();
         const bootEvent = ui.bootEvents.length > 0 || ui.workerEvents.some((e) => e.type === "up" || e.type === "status") || ui.frames > 0;
         if (bootEvent) { vpodBootStarted = Date.now() - t0; break; }
         if (!ui.xpVpod) await clickSelector('.xp-switch button[data-xp="vpod"]', "vpod tab");
-        if (ui.xpVpod) {
-          const bootBtn = await rectOf(`document.getElementById("bootBtn")`);
-          if (bootBtn && !/boot|start|power|compil/i.test(ui.status)) await clickSelector("#bootBtn", "boot button");
+        const busy = /fetch|load|compil|start|stag|boot|power|prepar/i.test(ui.status) ||
+          (ui.progressTexts && ui.progressTexts.length > 0);
+        /* The page auto-boots on load (OPFS demo store); only fall back to
+         * clicking the buttons when nothing has started after 6 s, so we never
+         * race a second demo-store/firmware fetch against the auto boot. */
+        if (ui.xpVpod && !busy && !fallbackClicked && Date.now() - t0 > 6000) {
+          fallbackClicked = true;
           const demoBtn = await rectOf(`document.getElementById("demoStore")`);
-          if (demoBtn && !bootEvent) await clickSelector("#demoStore", "demo store button");
+          if (demoBtn) await clickSelector("#demoStore", "demo store button");
+          const bootBtn = await rectOf(`document.getElementById("bootBtn")`);
+          if (bootBtn) await clickSelector("#bootBtn", "boot button");
         }
         await sleep(500);
       }
@@ -960,6 +990,12 @@ async function main(argv) {
       metrics.fps.menu_idle = statsFromTimestamps(ts);
       await log(`menu_idle fps: ${metrics.fps.menu_idle.fps.toFixed(2)} (${metrics.fps.menu_idle.frames} frames)`);
     }
+    /* present cadence of the boot-to-menu burst (all frames presented so far) */
+    {
+      const ts = await framesIn(0, (await pageNow()) + 50);
+      metrics.fps.boot_burst = statsFromTimestamps(ts);
+      await log(`boot burst: ${metrics.fps.boot_burst.frames} frames, ${metrics.fps.boot_burst.fps.toFixed(2)} fps over ${metrics.fps.boot_burst.window_s.toFixed(2)} s`);
+    }
 
     /* wheel input + wheel-scroll fps */
     if (vpodBootOk) {
@@ -978,11 +1014,14 @@ async function main(argv) {
       await shot("04-vpod-wheel-after.png");
       await canvasPng("canvas-vpod-wheel-after.png");
       const inputs = await inputsIn(tDragA, (await pageNow()) + 50);
-      const allInputs = await evalJs(cdp, `(() => { const t = window.__webSmoke; return t.inputs.slice(${inputsBefore}).map((x) => ({ t: x.t, bytes: x.bytes })); })()`);
+      const allInputs = await evalJs(cdp, `(() => { const t = window.__webSmoke; return t.inputs.slice(${inputsBefore}).map((x) => ({ t: x.t, field: x.field, bytes: x.bytes })); })()`);
       const flat = (allInputs || []).map((x) => x.bytes || []);
       const atxx = flat.filter((b) => b[0] === 0x40).length;
       const lifts = flat.filter((b) => b.includes(0x26)).length;
       const selects = flat.filter((b) => b.includes(0x0a)).length;
+      const allByteValues = flat.flat();
+      const numericBytes = allByteValues.filter((b) => typeof b === "number" && b >= 0 && b <= 255).length;
+      const inputField = (allInputs || []).length ? allInputs[0].field : null;
       const lastInput = (allInputs || []).reduce((m, x) => Math.max(m, x.t), 0);
       const framesAfter = await framesIn(tDragA, (await pageNow()) + 50);
       const firstFrameAfter = framesAfter.length ? framesAfter[0] : null;
@@ -994,6 +1033,11 @@ async function main(argv) {
         atxx_bytes: atxx,
         lift_bytes: lifts,
         select_bytes: selects,
+        input_field: inputField,
+        bytes_total: allByteValues.length,
+        bytes_numeric: numericBytes,
+        bytes_non_numeric: allByteValues.length - numericBytes,
+        sample_payloads: (allInputs || []).slice(0, 4).map((x) => ({ field: x.field, bytes: x.bytes })),
         canvas_before: before,
         canvas_after: after,
         canvas_diff: diff,
@@ -1004,7 +1048,7 @@ async function main(argv) {
       metrics.fps.wheel_scroll = scrollStats;
       await log(`wheel: ${flat.length} input messages, ${atxx} @xx, ${lifts} lift, canvas diff ${diff}, latency ${latency} ms, scroll fps ${scrollStats.fps.toFixed(2)}`);
       await recordStep("wheel", atxx >= 4 && lifts >= 1 && metrics.wheel.canvas_changed ? "pass" : "fail",
-        `pointer drag: ${flat.length} messages (${atxx} @xx, ${lifts} lift), canvas diff ${diff === null ? "n/a" : diff.toFixed(4)}, first-frame latency ${latency === null ? "n/a" : latency.toFixed(0) + " ms"}`);
+        `pointer drag: ${flat.length} messages (${atxx} @xx, ${lifts} lift, field '${inputField}', ${allByteValues.length - numericBytes} non-numeric bytes), canvas diff ${diff === null ? "n/a" : diff.toFixed(4)}, first-frame latency ${latency === null ? "n/a" : latency.toFixed(0) + " ms"}`);
       /* select click */
       await snap("sel_before");
       await clickSelect();
@@ -1017,13 +1061,19 @@ async function main(argv) {
       await recordStep("wheel", "fail", "skipped: vPod guest never presented a frame");
     }
 
+    /* collect Phase A runner logs (they reset on the next navigation) */
+    const phaseALogs = await evalJs(cdp, "window.__webSmoke ? window.__webSmoke.logs : []");
+    const phaseAPanic = detectPanic(phaseALogs);
+
     /* ================= PHASE B: vPod Play full flow ================= */
-    await navigate(baseUrl);
-    await ensureShelf("play shelf did not render");
+    const navMs2 = await navigate(baseUrl);
+    metrics.timings_ms.play_reload = navMs2;
+    await log(`reloaded page for Play flow in ${navMs2} ms`);
     {
       const ui = await uiState();
-      if (!ui.xpPlay) await clickSelector('.xp-switch button[data-xp="play"]', "play tab");
+      if (!ui.xpPlay) { await clickSelector('.xp-switch button[data-xp="play"]', "play tab"); await sleep(200); }
     }
+    await ensureShelf("play shelf did not render");
     await sleep(400);
     await shot("05-play-shelf.png");
     let playUi = await uiState();
@@ -1073,10 +1123,31 @@ async function main(argv) {
         }
         await sleep(200);
       }
+      /* progress/ETA + staging probe are collected whether or not the launch succeeds */
+      const progEvents = await progressSince(tClickPage);
+      const classified = progEvents.map((e) => classifyProgressText(e.text)).filter(Boolean);
+      metrics.progress = {
+        observed: classified.length > 0,
+        pct: classified.some((c) => c.pct),
+        speed: classified.some((c) => c.speed),
+        eta: classified.some((c) => c.eta),
+        samples: classified.slice(0, 8).map((c) => c.text),
+        raw_texts: progEvents.slice(0, 12).map((e) => e.text),
+        count: classified.length,
+        screenshot: progressShot.taken ? "06-play-progress.png" : null,
+        screenshot_texts: progressShot.texts || null,
+      };
+      const bootEventsAfterClick = await evalJs(cdp, `window.__webSmoke.bootEvents.slice(${bootEventsBefore})`);
+      metrics.play.boot_events_after_click = (bootEventsAfterClick || []).map((b) => ({
+        mode: b.mode, disk_kind: b.diskKind, files_count: b.filesCount,
+        staged: (b.staged || []).map((s) => s.volume),
+      }));
       if (!playing) {
         await shot("07-game-running-failed.png");
         await canvasPng("canvas-game1-failed.png");
-        await recordStep("play_launch", "fail", `game '${game1}' did not reach GAME_LIFE(1)/Playing within ${opts.timeoutGame} ms (status '${lastUi?.status}', in-game=${lastUi ? /in-game/.test(lastUi.deviceClass) : "?"}, frames ${lastUi?.frames})`);
+        const stagedAfter = (bootEventsAfterClick || []).flatMap((b) => (b.staged || []).map((s) => String(s.volume || "")));
+        await recordStep("play_launch", "fail",
+          `game '${game1}' did not reach GAME_LIFE(1)/Playing within ${opts.timeoutGame} ms (status '${lastUi?.status}', in-game=${lastUi ? /in-game/.test(lastUi.deviceClass) : "?"}, frames ${lastUi?.frames}); boot events after click ${(bootEventsAfterClick || []).length}${stagedAfter.length ? " (staged: " + stagedAfter.filter((v) => /play-launcher|Reprise\/Games/.test(v)).slice(0, 4).join(", ") + ")" : ""}; progress ${metrics.progress.observed ? "observed" : "not observed"}`);
       } else {
         const launchMs = Date.now() - tClickWall;
         metrics.timings_ms.game1_launch = launchMs;
@@ -1104,18 +1175,6 @@ async function main(argv) {
         };
         stage.ok = !!stage.request && (!!stage.launcher || stage.extensions.some((v) => /play-launcher/.test(v))) && (stage.game_entries > 0 || stage.files_count > 0);
         metrics.play.stage = stage;
-        /* progress/ETA observed during staging */
-        const progEvents = await progressSince(tClickPage);
-        const classified = progEvents.map((e) => classifyProgressText(e.text)).filter(Boolean);
-        metrics.progress = {
-          observed: classified.length > 0,
-          pct: classified.some((c) => c.pct),
-          speed: classified.some((c) => c.speed),
-          eta: classified.some((c) => c.eta),
-          samples: classified.slice(0, 8).map((c) => c.text),
-          count: classified.length,
-          screenshot: progressShot.taken ? "06-play-progress.png" : null,
-        };
         await recordStep("play_stage", stage.ok ? "pass" : "fail",
           `boot ${stage.mode}: ${stage.staged_volumes.length} staged entries (signal ${stage.request || "none"}, launcher ${stage.launcher || "none"}, game files ${stage.game_entries} staged / ${stage.files_count} drive files)`);
         await recordStep("play_launch", "pass", `game '${game1}' auto-launched in ${launchMs} ms via ${playing.signal}; status '${playing.status}'`);
@@ -1130,7 +1189,9 @@ async function main(argv) {
           metrics.fps.gameplay_canvas = canvasHash;
           await log(`gameplay fps: ${metrics.fps.gameplay.fps.toFixed(2)} (${metrics.fps.gameplay.frames} frames), canvas ${JSON.stringify(canvasHash)}`);
         }
-        /* Back To Games */
+        /* Back To Games / Change game */
+        const leaveUi = await uiState();
+        const leaveLabel = leaveUi.leaveText || "";
         const leaveRect = await rectOf(`document.getElementById("leaveGame")`);
         let backOk = false;
         if (leaveRect) {
@@ -1159,9 +1220,9 @@ async function main(argv) {
         await sleep(400);
         await shot("08-back-to-games.png");
         const backUi = await uiState();
-        metrics.play.back_to_games = { ok: backOk, shelf_cards: backUi.shelfCards, status: backUi.status, in_game: /in-game/.test(backUi.deviceClass), leave_hidden: backUi.leaveHidden };
+        metrics.play.back_to_games = { ok: backOk, label: leaveLabel, shelf_cards: backUi.shelfCards, status: backUi.status, in_game: /in-game/.test(backUi.deviceClass), leave_hidden: backUi.leaveHidden };
         await recordStep("back_to_games", backOk ? "pass" : "fail",
-          backOk ? `returned to shelf (${backUi.shelfCards} cards, status '${backUi.status}')` : `did not return to shelf (status '${backUi.status}', in-game=${/in-game/.test(backUi.deviceClass)})`);
+          backOk ? `'${leaveLabel || "leave"}' returned to shelf (${backUi.shelfCards} cards, status '${backUi.status}')` : `'${leaveLabel || "leave"}' did not return to shelf (status '${backUi.status}', in-game=${/in-game/.test(backUi.deviceClass)})`);
 
         /* second game launch from shelf */
         if (backOk && game2) {
@@ -1298,8 +1359,24 @@ async function main(argv) {
     /* ---- collect page errors/logs ---- */
     const finalErrors = await evalJs(cdp, "window.__webSmoke ? window.__webSmoke.errors : []");
     const pageLogs = await evalJs(cdp, "window.__webSmoke ? window.__webSmoke.logs : []");
+    const exits = await evalJs(cdp, "(() => { const t = window.__webSmoke; return t ? t.workerEvents.filter((e) => e.type === 'exited') : []; })()");
+    metrics.guest_exits = Array.isArray(exits) ? exits : [];
+    if (metrics.guest_exits.length) await log(`guest exited ${metrics.guest_exits.length} time(s): codes ${metrics.guest_exits.map((e) => e.code).join(", ")}`);
+    const phaseBPanic = detectPanic(pageLogs);
+    const panic = {
+      detected: phaseAPanic.detected || phaseBPanic.detected,
+      dfar: phaseAPanic.dfar || phaseBPanic.dfar,
+      pc: phaseAPanic.pc || phaseBPanic.pc,
+      lines: [...phaseAPanic.lines, ...phaseBPanic.lines].slice(0, 8),
+      phase_a: phaseAPanic.detected,
+      phase_b: phaseBPanic.detected,
+    };
+    metrics.guest_panic = panic;
+    if (panic.detected) await log(`guest panic detected: DFAR ${panic.dfar || "?"} pc ${panic.pc || "?"} (phase A ${phaseAPanic.detected}, phase B ${phaseBPanic.detected})`);
     metrics.page_errors = Array.isArray(finalErrors) ? finalErrors : [];
-    await writeFile(join(evDir, "runner-log.txt"), (pageLogs || []).map((l) => `[${(l.t / 1000).toFixed(2)}s]${l.error ? " ERR" : ""} ${l.text}`).join("\n") + "\n", "utf8");
+    const logText = (list, tag) => (list || []).map((l) => `[${tag} ${(l.t / 1000).toFixed(2)}s]${l.error ? " ERR" : ""} ${l.text}`).join("\n");
+    await writeFile(join(evDir, "runner-log.txt"),
+      "## Phase A (vPod boot / wheel)\n" + logText(phaseALogs, "A") + "\n## Phase B (vPod Play)\n" + logText(pageLogs, "B") + "\n", "utf8");
     if (metrics.console_errors.length) await log(`console errors: ${metrics.console_errors.slice(0, 6).join(" | ")}`);
     if (metrics.page_errors.length) await log(`page errors: ${JSON.stringify(metrics.page_errors.slice(0, 6))}`);
   } catch (err) {
@@ -1328,9 +1405,13 @@ async function main(argv) {
   const divertStep = stepOf("menu_divert");
   const progressObserved = !!(metrics.progress && metrics.progress.observed);
 
+  const panicDetected = !!(metrics.guest_panic && metrics.guest_panic.detected);
+  const panicNote = panicDetected
+    ? `; guest panic in runner log: DFAR ${metrics.guest_panic.dfar || "?"} pc ${metrics.guest_panic.pc || "?"} (first frames are the OS PANIC screen)`
+    : "";
   const bootRow = {
-    status: bootStep && bootStep.status === "pass" ? "pass" : "fail",
-    detail: bootStep ? bootStep.detail : "vPod boot not measured",
+    status: bootStep && bootStep.status === "pass" && !panicDetected ? "pass" : "fail",
+    detail: (bootStep ? bootStep.detail : "vPod boot not measured") + panicNote,
   };
   const wheelRow = {
     status: wheelStep && wheelStep.status === "pass" ? "pass" : "fail",
@@ -1338,13 +1419,13 @@ async function main(argv) {
   };
   const fpsRow = {
     status: fpsCompare.pass ? "pass" : "fail",
-    detail: `wheel_scroll ${fpsWheel.fps.toFixed(2)} fps (macOS baseline ${macWheelBaseline} fps, min ${fpsCompare.min_fps.toFixed(2)}) ${fpsCompare.pass ? "pass" : "FAIL"}; menu_idle ${(metrics.fps.menu_idle?.fps ?? 0).toFixed(2)}; gameplay ${(metrics.fps.gameplay?.fps ?? 0).toFixed(2)} fps (macOS video ${macVideoBaseline}, min ${fpsGameCompare.min_fps.toFixed(2)} ${fpsGameCompare.pass ? "pass" : "below"})`,
+    detail: `wheel_scroll ${fpsWheel.fps.toFixed(2)} fps (macOS baseline ${macWheelBaseline} fps, min ${fpsCompare.min_fps.toFixed(2)}) ${fpsCompare.pass ? "pass" : "FAIL"}; menu_idle ${(metrics.fps.menu_idle?.fps ?? 0).toFixed(2)}; boot_burst ${(metrics.fps.boot_burst?.fps ?? 0).toFixed(2)} fps (${metrics.fps.boot_burst?.frames ?? 0} frames); gameplay ${(metrics.fps.gameplay?.fps ?? 0).toFixed(2)} fps (macOS video ${macVideoBaseline}, min ${fpsGameCompare.min_fps.toFixed(2)} ${fpsGameCompare.pass ? "pass" : "below"})`,
   };
   const flowPass = !!(stageStep && stageStep.status === "pass" && launchStep && launchStep.status === "pass" && backStep && backStep.status === "pass" && secondStep && secondStep.status === "pass");
   const divertFail = divertStep && divertStep.status === "fail";
   const gamesRow = {
     status: flowPass && !divertFail ? "pass" : "fail",
-    detail: `stage ${stageStep?.status || "missing"} (${stageStep?.detail || "n/a"}); launch ${launchStep?.status || "missing"}; Back To Games ${backStep?.status || "missing"}; second launch ${secondStep?.status || "missing"}; guest exit ${exitStep?.status || "missing"}; menu divert ${divertStep?.status || "missing"}; progress/ETA ${progressObserved ? "observed" : "not observed"}`,
+    detail: `stage ${stageStep?.status || "missing"} (${stageStep?.detail || "n/a"}); launch ${launchStep?.status || "missing"}; Back To Games ${backStep?.status || "missing"}; second launch ${secondStep?.status || "missing"}; guest exit ${exitStep?.status || "missing"}; menu divert ${divertStep?.status || "missing"}; progress/ETA ${progressObserved ? `observed (pct=${!!metrics.progress.pct}, speed=${!!metrics.progress.speed}, eta=${!!metrics.progress.eta})` : "not observed"}`,
   };
   const g1Lower = String(metrics.play?.games?.game1 || "").toLowerCase();
   const homebrewTitles = ["2048", "bounce", "dice", "doom", "gravity-defied", "invadrox", "spacerocks"];
@@ -1372,10 +1453,13 @@ async function main(argv) {
     `boot ${metrics.timings_ms.vpod_first_frame_page ? Math.round(metrics.timings_ms.vpod_first_frame_page) + "ms" : "FAIL"}`,
     `wheel ${metrics.wheel.atxx_bytes || 0} @xx/${metrics.wheel.lift_bytes || 0} lift`,
     `fps scroll ${fpsWheel.fps.toFixed(2)} vs macOS ${macWheelBaseline} (min ${fpsCompare.min_fps.toFixed(2)}) ${fpsCompare.pass ? "pass" : "FAIL"}`,
+    `boot burst ${(metrics.fps.boot_burst?.fps ?? 0).toFixed(2)} fps/${metrics.fps.boot_burst?.frames ?? 0} frames`,
     `gameplay ${(metrics.fps.gameplay?.fps ?? 0).toFixed(2)} fps`,
     `Play flow ${flowPass ? "PASS" : "FAIL"} (launch ${metrics.timings_ms.game1_launch ? Math.round(metrics.timings_ms.game1_launch) + "ms" : "n/a"})`,
-    `progress/ETA ${progressObserved ? "observed" : "not observed"}`,
+    `progress/ETA ${progressObserved ? `observed (pct=${!!metrics.progress.pct}, speed=${!!metrics.progress.speed}, eta=${!!metrics.progress.eta})` : "not observed"}`,
     `divert ${divertStep?.status || "missing"}`,
+    ...(metrics.guest_exits && metrics.guest_exits.length ? [`guest exits ${metrics.guest_exits.length} (codes ${metrics.guest_exits.map((e) => e.code).join(",")})`] : []),
+    ...(panicDetected ? [`guest panic DFAR ${metrics.guest_panic.dfar || "?"} pc ${metrics.guest_panic.pc || "?"}`] : []),
     `provenance ${metrics.provenance === "unverified" ? "UNVERIFIED" : "verified"}`,
   ].join("; ");
   await log(`RESULT ${status}: ${detail}`);
