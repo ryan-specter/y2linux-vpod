@@ -72,6 +72,34 @@ enum PlayInstallPhase: String {
 
     init?(wire: String) { self.init(rawValue: wire) }
 
+    /// Map a shared install-progress record phase (docs/INSTALL-PROGRESS.md)
+    /// onto the coarse window phase the row already renders.
+    static func from(contractPhase: String) -> PlayInstallPhase? {
+        switch contractPhase {
+        case "DOWNLOADING", "VERIFYING", "REFRESHING", "STAGED":
+            return .staging
+        case "COPYING", "INSTALLING":
+            return .applying
+        default:
+            return nil
+        }
+    }
+
+    /// The record phase in words, e.g. "Downloading…".
+    static func friendly(contractPhase: String) -> String {
+        switch contractPhase {
+        case "DOWNLOADING": return "Downloading…"
+        case "VERIFYING": return "Verifying…"
+        case "COPYING": return "Copying…"
+        case "INSTALLING": return "Installing…"
+        case "REFRESHING": return "Refreshing…"
+        case "STAGED": return "Staged"
+        case "DONE": return "Done"
+        case "FAILED": return "Failed"
+        default: return contractPhase.lowercased().capitalized + "…"
+        }
+    }
+
     var label: String {
         switch self {
         case .staging: return "Staging…"
@@ -344,19 +372,36 @@ final class PlayCatalogRowView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     /// Show the live install state: phase text replaces the summary, the
-    /// action button gives way to the progress bar.
-    func setPhase(_ phase: PlayInstallPhase?) {
+    /// action button gives way to the progress bar. A record snapshot from
+    /// the shared progress file (docs/INSTALL-PROGRESS.md) carries the real
+    /// percent, byte counts and ETA; without one the coarse phase bar stands.
+    func setPhase(_ phase: PlayInstallPhase?, progress: InstallProgressSnapshot? = nil) {
         installing = phase != nil
         actionButton.isHidden = installing
         progressBar.isHidden = !installing
         phaseField.isHidden = !installing
-        subviews.first(where: { $0.tag == 404 })?.isHidden = installing
+        let detail = subviews.first(where: { $0.tag == 404 })
         guard let phase else {
             progressBar.fraction = 0
+            detail?.isHidden = false
             return
         }
-        phaseField.stringValue = phase.label
-        progressBar.fraction = phase.fraction
+        if let progress {
+            phaseField.stringValue = "\(PlayInstallPhase.friendly(contractPhase: progress.phase)) \(progress.percent)%"
+            progressBar.fraction = Double(progress.percent) / 100
+            // The summary line becomes the live "12.3 of 35.2 MB · 2:41 remaining".
+            let tail = [progress.bytesText, progress.etaText].filter { !$0.isEmpty }
+            if tail.isEmpty {
+                detail?.isHidden = true
+            } else {
+                (detail as? NSTextField)?.stringValue = tail.joined(separator: " · ")
+                detail?.isHidden = false
+            }
+        } else {
+            phaseField.stringValue = phase.label
+            progressBar.fraction = phase.fraction
+            detail?.isHidden = true
+        }
     }
 
     @objc private func activate() { onInstall?() }
@@ -647,10 +692,11 @@ final class VpodPlayHomeView: NSView {
         catalogCount.stringValue = loading ? "Loading…" : (items.isEmpty ? "" : "\(items.count) games")
     }
 
-    /// One row is installing: show its live phase (nil clears it).
-    func setInstall(id: String?, phase: PlayInstallPhase?) {
+    /// One row is installing: show its live phase (nil clears it). A snapshot
+    /// upgrades the row to the real percent, byte counts and ETA.
+    func setInstall(id: String?, phase: PlayInstallPhase?, progress: InstallProgressSnapshot? = nil) {
         for (rowId, row) in catalogRows {
-            row.setPhase(rowId == id ? phase : nil)
+            row.setPhase(rowId == id ? phase : nil, progress: rowId == id ? progress : nil)
         }
     }
 
@@ -679,6 +725,7 @@ final class VpodPlayController: NSObject {
     private var catalogLoading = false
     private var installingId: String?
     private var installPhase: PlayInstallPhase?
+    private var installProgress: InstallProgressSnapshot?
     private var showingGame = false
     /// The game the host staged a launch request for on the current boot.
     private var requestedId: String?
@@ -984,10 +1031,23 @@ final class VpodPlayController: NSObject {
 
     private func setInstallPhase(_ phase: PlayInstallPhase?) {
         installPhase = phase
-        homeView.setInstall(id: installingId, phase: phase)
+        if phase == nil { installProgress = nil }
+        homeView.setInstall(id: installingId, phase: phase, progress: installProgress)
         if let id = installingId, let item = catalog.first(where: { $0.id == id }) {
             homeView.statusText = phase == nil ? "" : "Installing \(item.name) — \(phase?.label ?? "")"
         }
+    }
+
+    /// A live record from the shared install-progress file: upgrade the row
+    /// and the status line to the real percent, byte counts and ETA
+    /// (docs/INSTALL-PROGRESS.md).
+    private func setInstallProgress(_ snap: InstallProgressSnapshot) {
+        installProgress = snap
+        let phase = PlayInstallPhase.from(contractPhase: snap.phase) ?? installPhase ?? .staging
+        homeView.setInstall(id: installingId, phase: phase, progress: snap)
+        guard let id = installingId, let item = catalog.first(where: { $0.id == id }) else { return }
+        let parts = ["\(snap.percent)%", snap.bytesText, snap.etaText].filter { !$0.isEmpty }
+        homeView.statusText = "Installing \(item.name) — \(parts.joined(separator: " · "))"
     }
 
     // MARK: - Boot and launch
@@ -1153,6 +1213,9 @@ final class VpodPlayController: NSObject {
                                  onPhase: { [weak self] wire in
                                      guard let self, let phase = PlayInstallPhase(wire: wire) else { return }
                                      self.setInstallPhase(phase)
+                                 },
+                                 onProgress: { [weak self] snap in
+                                     self?.setInstallProgress(snap)
                                  }) { [weak self] res in
             guard let self else { return }
             if !res.ok {
@@ -1231,6 +1294,9 @@ final class VpodPlayController: NSObject {
                                 onPhase: { [weak self] wire in
                                     guard let self, let phase = PlayInstallPhase(wire: wire) else { return }
                                     self.setInstallPhase(phase)
+                                },
+                                onProgress: { [weak self] snap in
+                                    self?.setInstallProgress(snap)
                                 }) { [weak self] res in
             guard let self else { return }
             if !res.ok {
@@ -1293,6 +1359,10 @@ final class VpodPlayController: NSObject {
         let dir = disk + "/Reprise/Games"
         if let folders = try? FileManager.default.contentsOfDirectory(atPath: dir) {
             for folder in folders {
+                // Only packages the guest will list: a folder with a Manifest.
+                // Loose files (COPYING, .eapp, .raw.lcd5) would shift rows.
+                guard FileManager.default.fileExists(atPath: dir + "/" + folder + "/Manifest.plist")
+                else { continue }
                 names.append(Self.manifestName(id: folder, disk: disk))
             }
         }
@@ -1303,6 +1373,7 @@ final class VpodPlayController: NSObject {
 
     private func startLaunchNavigation() {
         guard navTimer == nil, let id = requestedId else { return }
+        navSelectPressed = false
         navGeneration = launchGeneration
         navPhase = 0
         navListOffset = 0
@@ -1395,6 +1466,7 @@ final class VpodPlayController: NSObject {
             let index = raw + navListOffset
             if index == navTargetRow {
                 bridge.press("\n")
+                navSelectPressed = true
                 stopLaunchNavigation()
             } else {
                 let down = index < navTargetRow
@@ -1420,11 +1492,15 @@ final class VpodPlayController: NSObject {
         // First frames of a boot that carries a launch request: drive the
         // guest to Extras > Games and the game's row. The guest's own menus
         // stay hidden unless the user asked to expose the full firmware.
-        if requestedId != nil {
+        if requestedId != nil, !navSelectPressed {
             if exposeFirmware { showGame(playing: true) }
             startLaunchNavigation()
         }
     }
+
+    /// Set when the navigation has pressed Select and the game is loading;
+    /// frame arrivals must not restart the navigation meanwhile.
+    private var navSelectPressed = false
 
     func gameLife(_ started: Bool) {
         fputs("play: gameLife(\(started))\n", stderr)

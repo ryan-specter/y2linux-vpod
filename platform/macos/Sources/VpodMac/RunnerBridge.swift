@@ -419,6 +419,27 @@ final class RunnerBridge {
                             json: [:])
     }
 
+    /// The record file the install helpers rewrite while they work
+    /// (docs/INSTALL-PROGRESS.md): "<pct>\t<phase>\t<done>\t<total>\t<eta>".
+    var installProgressPath: String { InstallProgressObserver.path(dataDir: dataDir) }
+
+    /// Run one vpod-install-ctl verb with the shared progress record path in
+    /// its environment and report every record through `onProgress` (main
+    /// queue). The record, not the coarse phase callbacks, carries the real
+    /// percent, byte counts and ETA while a download runs.
+    private func runInstallCtlWithProgress(_ args: [String],
+                                           onProgress: ((InstallProgressSnapshot) -> Void)?) -> HelperResult {
+        let path = installProgressPath
+        let observer = InstallProgressObserver(path: path)
+        observer.onChange = { snap in
+            DispatchQueue.main.async { onProgress?(snap) }
+        }
+        DispatchQueue.main.async { observer.start() }
+        defer { DispatchQueue.main.async { observer.stop() } }
+        return runDriveCtlSync(args, helper: "vpod-install-ctl",
+                               extraEnv: ["VPOD_PROGRESS_FILE": path])
+    }
+
     /// Fetch live virtual drive statistics and capability status.
     func fetchDriveInfo(completion: @escaping (DriveInfo) -> Void) {
         runDriveCtl(["info", diskPath]) { res in
@@ -1197,6 +1218,7 @@ final class RunnerBridge {
     private func applyStagedAndRestart(kind: RestartNoticeKind = .guestRequest,
                                        subjects: [String]? = nil,
                                        onPhase: ((String) -> Void)? = nil,
+                                       onProgress: ((InstallProgressSnapshot) -> Void)? = nil,
                                        completion: ((HelperResult) -> Void)? = nil) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -1219,7 +1241,7 @@ final class RunnerBridge {
                 onPhase?("applying")
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                     guard let self else { return }
-                    let res = self.runDriveCtlSync(["--apply", self.diskPath], helper: "vpod-install-ctl")
+                    let res = self.runInstallCtlWithProgress(["--apply", self.diskPath], onProgress: onProgress)
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
                         // Change game or another stop cancelled this restart:
@@ -1291,16 +1313,20 @@ final class RunnerBridge {
     /// the guest alone. `subjects` carries the catalog names for the notice.
     func changeCatalogItem(kind: String, id: String, remove: Bool, subjects: [String]? = nil,
                            onPhase: ((String) -> Void)? = nil,
+                           onProgress: ((InstallProgressSnapshot) -> Void)? = nil,
                            completion: @escaping (HelperResult) -> Void) {
         let noticeKind = RestartNoticeKind(catalogKind: kind, remove: remove)
         DispatchQueue.main.async { onPhase?("staging") }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let res = self.runDriveCtlSync([remove ? "--remove" : "--stage", kind, id], helper: "vpod-install-ctl")
+            let res = remove
+                ? self.runDriveCtlSync(["--remove", kind, id], helper: "vpod-install-ctl")
+                : self.runInstallCtlWithProgress(["--stage", kind, id], onProgress: onProgress)
             DispatchQueue.main.async {
                 if res.ok {
                     self.applyStagedAndRestart(kind: noticeKind, subjects: subjects,
-                                               onPhase: onPhase, completion: completion)
+                                               onPhase: onPhase, onProgress: onProgress,
+                                               completion: completion)
                 } else { completion(res) }
             }
         }
@@ -1359,16 +1385,18 @@ final class RunnerBridge {
     /// stopped and restart, under the restart-notice contract.
     func installLocalGame(path: String, kind: String, name: String,
                           onPhase: ((String) -> Void)? = nil,
+                          onProgress: ((InstallProgressSnapshot) -> Void)? = nil,
                           completion: @escaping (HelperResult) -> Void) {
         let noticeKind = RestartNoticeKind(catalogKind: kind, remove: false)
         DispatchQueue.main.async { onPhase?("staging") }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let res = self.runDriveCtlSync(["--install-file", path], helper: "vpod-install-ctl")
+            let res = self.runInstallCtlWithProgress(["--install-file", path], onProgress: onProgress)
             DispatchQueue.main.async {
                 if res.ok {
                     self.applyStagedAndRestart(kind: noticeKind, subjects: [name],
-                                               onPhase: onPhase, completion: completion)
+                                               onPhase: onPhase, onProgress: onProgress,
+                                               completion: completion)
                 } else { completion(res) }
             }
         }

@@ -96,6 +96,122 @@ def ensure_dirs() -> None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def progress(percent: int, phase: str, done: int = -1, total: int = -1,
+             eta: int = -1) -> None:
+    """Emit one shared install-progress record (docs/INSTALL-PROGRESS.md).
+
+    The record is the single line "<pct>\\t<phase>\\t<done>\\t<total>\\t<eta>"
+    in $VPOD_PROGRESS_FILE, rewritten atomically so a host never reads half a
+    line. pct is 0-100 for the whole operation; done/total are byte counts
+    and eta is whole seconds remaining, each -1 when unknown. The two-field
+    form the Linux host reads first keeps parsing. Absent the variable
+    nothing is written and the tool behaves as before."""
+    path = os.environ.get("VPOD_PROGRESS_FILE", "")
+    if not path:
+        return
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(f"{max(0, min(100, int(percent)))}\t{phase}\t"
+                     f"{int(done)}\t{int(total)}\t{int(eta)}\n")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+# The whole-operation percent marks while a download has no byte count of
+# its own, and the slice DOWNLOADING owns when it does (5..55).
+_PCT_VERIFYING = 55
+_PCT_VERIFYING_UPDATE = 70
+_PCT_STAGED = 75
+
+
+class DownloadProgress:
+    """Byte-accurate progress for one download (docs/INSTALL-PROGRESS.md).
+
+    Feed every read via chunk(); the reporter tracks bytes against the
+    server's Content-Length, derives the whole-operation percent from the
+    DOWNLOADING slice, and computes an ETA from a rolling 3-second rate
+    window (eta = remaining / rate). With no total it reports the phase
+    without a number, and the host keeps its coarse phase bar."""
+
+    WINDOW_S = 3.0
+    SLICE_START = 5
+    SLICE_SPAN = 50
+
+    def __init__(self, phase: str = "DOWNLOADING") -> None:
+        self.phase = phase
+        self.done = 0
+        self.total = -1
+        self._samples: list[tuple[float, int]] = []
+
+    def begin(self, total: int) -> None:
+        """Announce the download with the server's byte total (or -1)."""
+        self.total = total
+        self.done = 0
+        self._samples = [(time.monotonic(), 0)]
+        progress(5 if total < 0 else self.SLICE_START, self.phase,
+                 0, total, -1)
+
+    def chunk(self, n: int) -> None:
+        """Count one read of n bytes and emit the new record."""
+        self.done += n
+        now = time.monotonic()
+        self._samples.append((now, self.done))
+        cutoff = now - self.WINDOW_S
+        while len(self._samples) > 2 and self._samples[1][0] < cutoff:
+            self._samples.pop(0)
+        eta = -1
+        if self.total > 0 and len(self._samples) >= 2:
+            t0, d0 = self._samples[0]
+            rate = (self.done - d0) / max(now - t0, 1e-6)
+            if rate > 0:
+                eta = int((self.total - self.done) / rate)
+        if self.total > 0:
+            pct = self.SLICE_START + int(self.SLICE_SPAN * self.done / self.total)
+            progress(min(pct, self.SLICE_START + self.SLICE_SPAN), self.phase,
+                     self.done, self.total, eta)
+        elif self.done % (1 << 20) < 262144:
+            # No Content-Length: keep the phase alive at its mark instead of
+            # writing a record per chunk.
+            progress(self.SLICE_START + 5, self.phase, self.done, -1, -1)
+
+    def finish(self, ok: bool, verifying_update: bool = False) -> None:
+        """Hand over to the next checkpoint phase (VERIFYING or a failure)."""
+        if not ok:
+            progress(100, "FAILED")
+            return
+        progress(_PCT_VERIFYING_UPDATE if verifying_update else _PCT_VERIFYING,
+                 "VERIFYING")
+
+
+def download_to(url: str, dst: Path, timeout: int, agent: str) -> None:
+    """Stream url into dst with byte-accurate progress, then verify it.
+
+    Reads in 256 KiB chunks (the old whole-file resp.read() held a large
+    package in RAM and gave the host nothing to show). Raises on failure
+    with the same message text the callers printed before."""
+    req = urllib.request.Request(url, headers={"User-Agent": agent})
+    rep = DownloadProgress()
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        try:
+            total = int(resp.headers.get("Content-Length", ""))
+        except ValueError:
+            total = -1
+        rep.begin(total)
+        try:
+            with open(dst, "wb") as out:
+                while True:
+                    piece = resp.read(262144)
+                    if not piece:
+                        break
+                    out.write(piece)
+                    rep.chunk(len(piece))
+        except Exception:
+            dst.unlink(missing_ok=True)
+            raise
+
+
 def fat_offset(disk: Path) -> int:
     """Return byte offset of partition 1 (FAT32 data volume) in a vPod disk image."""
     with disk.open("rb") as f:
@@ -545,6 +661,9 @@ def cmd_stage(kind: str, item_id: str, seen: frozenset = frozenset()) -> int:
                 return 1
     is_homebrew = match["kind"] in ("game", "app", "clickwheel")
     dst = STAGE_DIR / f"{item_id}.{'zip' if is_homebrew else 'rvx'}"
+    rep = DownloadProgress()
+    updating = bool(seen)
+    rep.begin(-1)
     if match["kind"] == "clickwheel":
         # The public repo keeps game zips in Git LFS; media.githubusercontent.com
         # serves the file. Try the local tree, then both hosts and their mirrors.
@@ -560,9 +679,7 @@ def cmd_stage(kind: str, item_id: str, seen: frozenset = frozenset()) -> int:
                         continue
                     shutil.copy2(local, dst)
                 else:
-                    req = urllib.request.Request(url, headers={"User-Agent": "vPod-macOS/1.0"})
-                    with urllib.request.urlopen(req, timeout=120) as resp:
-                        dst.write_bytes(resp.read())
+                    download_to(url, dst, 120, "vPod-macOS/1.0")
                 if dst.read_bytes()[:64].startswith(b"version https://git-lfs.github.com/spec/v1"):
                     dst.unlink(missing_ok=True)
                     last = "Git LFS pointer, not the package"
@@ -578,6 +695,7 @@ def cmd_stage(kind: str, item_id: str, seen: frozenset = frozenset()) -> int:
                 last = str(exc)
         if not got:
             dst.unlink(missing_ok=True)
+            rep.finish(False)
             print(f"error\tDownload failed: {item_id} ({last})")
             return 1
     elif match.get("local_file") and Path(match["local_file"]).is_file():
@@ -590,24 +708,27 @@ def cmd_stage(kind: str, item_id: str, seen: frozenset = frozenset()) -> int:
             elif "://" not in url:
                 shutil.copy2(Path(url), dst)
             else:
-                req = urllib.request.Request(url, headers={"User-Agent": "vPod-macOS/1.0"})
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    dst.write_bytes(resp.read())
+                download_to(url, dst, 60, "vPod-macOS/1.0")
         except Exception as exc:
+            rep.finish(False)
             print(f"error\tDownload failed: {exc}")
             return 1
     else:
+        rep.finish(False)
         print("error\tNo download URL available for this item.")
         return 1
+    rep.finish(True, verifying_update=updating)
     want = match.get("sha256")
     if match["kind"] != "clickwheel" and want and not match.get("local_file") and hashlib.sha256(dst.read_bytes()).hexdigest() != want.lower():
         dst.unlink(missing_ok=True)
+        progress(100, "FAILED")
         print(f"error\t{item_id} does not match its catalog checksum")
         return 1
     meta = {"id": item_id, "kind": match["kind"], "action": "install", "payload": str(dst),
             "name": match["name"]}
     (STAGE_DIR / f"{item_id}.json").write_text(json.dumps(meta))
     if not seen:
+        progress(_PCT_STAGED, "STAGED")
         print("ok")
     return 0
 
@@ -979,11 +1100,14 @@ def cmd_install_file(path: str) -> int:
         return 1
     suffix = ".ipg" if src.suffix.lower() == ".ipg" else ".zip"
     payload = STAGE_DIR / f"{info['id']}{suffix}"
+    progress(10, "COPYING", 0, src.stat().st_size, -1)
     try:
         shutil.copy2(src, payload)
     except Exception as exc:
+        progress(100, "FAILED")
         print(f"error\tCould not read that file: {exc}")
         return 1
+    progress(70, "STAGED")
     meta = {"id": info["id"], "kind": info["kind"], "action": "install",
             "payload": str(payload), "name": info["name"], "source": "file"}
     (STAGE_DIR / f"{info['id']}.json").write_text(json.dumps(meta))
@@ -1022,8 +1146,10 @@ def cmd_apply(disk_path: str) -> int:
     off = 0 if folder_mode else fat_offset(disk)
     base = "" if folder_mode else f"{disk}@@{off}"
     _consume_game_request(disk, folder_mode, base)
+    metas = sorted(STAGE_DIR.glob("*.json"))
     applied = 0
-    for meta_file in sorted(STAGE_DIR.glob("*.json")):
+    for n, meta_file in enumerate(metas):
+        progress(80 + (15 * n // max(len(metas), 1)), "INSTALLING")
         try:
             meta = json.loads(meta_file.read_text())
         except Exception:
@@ -1086,8 +1212,10 @@ def cmd_apply(disk_path: str) -> int:
         except Exception as exc:
             print(f"error\tApply failed for {item_id}: {exc}")
             meta_file.unlink(missing_ok=True)
+            progress(100, "FAILED")
             return 1
         meta_file.unlink(missing_ok=True)
+    progress(100, "DONE")
     print(f"ok\t{applied}")
     return 0
 
@@ -1123,7 +1251,9 @@ def main(argv: list[str]) -> int:
     if cmd == "--remove" and len(argv) >= 3:
         return cmd_remove(argv[1], argv[2])
     if cmd == "--update-all":
+        progress(5, "REFRESHING")
         load_catalog(force_refresh=True)
+        progress(100, "DONE")
         print("ok")
         return 0
     if cmd == "--pending":

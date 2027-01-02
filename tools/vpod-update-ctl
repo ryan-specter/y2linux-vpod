@@ -148,6 +148,122 @@ def _read_text(url: str, timeout: int = 30) -> str:
     return http_bytes(url, timeout).decode("utf-8", errors="replace")
 
 
+def progress(percent: int, phase: str, done: int = -1, total: int = -1,
+             eta: int = -1) -> None:
+    """Emit one shared install-progress record (docs/INSTALL-PROGRESS.md):
+    "<pct>\\t<phase>\\t<done>\\t<total>\\t<eta>" rewritten atomically in
+    $VPOD_PROGRESS_FILE; -1 marks byte counts or an ETA the tool cannot know.
+    Absent the variable nothing is written and the tool behaves as before."""
+    path = os.environ.get("VPOD_PROGRESS_FILE", "")
+    if not path:
+        return
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(f"{max(0, min(100, int(percent)))}\t{phase}\t"
+                     f"{int(done)}\t{int(total)}\t{int(eta)}\n")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+class DownloadProgress:
+    """Byte-accurate progress for one download (docs/INSTALL-PROGRESS.md).
+
+    chunk() tracks bytes against the server's Content-Length, maps them into
+    this download's slice of the whole-operation percent, and computes an ETA
+    from a rolling 3-second rate window. With no total it keeps the phase
+    mark alive without a number."""
+
+    WINDOW_S = 3.0
+
+    def __init__(self, phase: str = "DOWNLOADING",
+                 slice_start: int = 5, slice_span: int = 50) -> None:
+        self.phase = phase
+        self.slice_start = slice_start
+        self.slice_span = slice_span
+        self.done = 0
+        self.total = -1
+        self._samples: list[tuple[float, int]] = []
+
+    def begin(self, total: int) -> None:
+        """Announce the download with the server's byte total (or -1)."""
+        self.total = total
+        self.done = 0
+        self._samples = [(time.monotonic(), 0)]
+        progress(self.slice_start, self.phase, 0, total, -1)
+
+    def chunk(self, n: int) -> None:
+        """Count one read of n bytes and emit the new record."""
+        self.done += n
+        now = time.monotonic()
+        self._samples.append((now, self.done))
+        cutoff = now - self.WINDOW_S
+        while len(self._samples) > 2 and self._samples[1][0] < cutoff:
+            self._samples.pop(0)
+        eta = -1
+        if self.total > 0 and len(self._samples) >= 2:
+            t0, d0 = self._samples[0]
+            rate = (self.done - d0) / max(now - t0, 1e-6)
+            if rate > 0:
+                eta = int((self.total - self.done) / rate)
+        if self.total > 0:
+            pct = self.slice_start + int(self.slice_span * self.done / self.total)
+            progress(min(pct, self.slice_start + self.slice_span), self.phase,
+                     self.done, self.total, eta)
+        elif self.done % (1 << 20) < 262144:
+            # No Content-Length: keep the phase alive at its mark instead of
+            # writing a record per chunk.
+            progress(self.slice_start + 5, self.phase, self.done, -1, -1)
+
+
+def http_stream(url: str, dst: Path, timeout: int = 120) -> int:
+    """GET a https URL on an allowed host into dst with byte-accurate
+    progress; returns the byte count. Local paths and file:// copy directly
+    (no record between the phase marks around the call)."""
+    rep = DownloadProgress()
+    if url.startswith("file://"):
+        src = Path(urllib.parse.unquote(url[7:]))
+        rep.begin(src.stat().st_size)
+        with src.open("rb") as fin, dst.open("wb") as out:
+            while True:
+                piece = fin.read(262144)
+                if not piece:
+                    break
+                out.write(piece)
+                rep.chunk(len(piece))
+        return rep.done
+    if "://" not in url:
+        src = Path(url)
+        rep.begin(src.stat().st_size)
+        with src.open("rb") as fin, dst.open("wb") as out:
+            while True:
+                piece = fin.read(262144)
+                if not piece:
+                    break
+                out.write(piece)
+                rep.chunk(len(piece))
+        return rep.done
+    if os.environ.get("VPOD_UPDATE_NO_NETWORK") == "1":
+        raise RuntimeError("network disabled (VPOD_UPDATE_NO_NETWORK=1)")
+    _check_url(url)
+    req = urllib.request.Request(url, headers={"User-Agent": "vpod-update-ctl/1"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        try:
+            total = int(resp.headers.get("Content-Length", ""))
+        except ValueError:
+            total = -1
+        rep.begin(total)
+        with dst.open("wb") as out:
+            while True:
+                piece = resp.read(262144)
+                if not piece:
+                    break
+                out.write(piece)
+                rep.chunk(len(piece))
+    return rep.done
+
+
 def _base_of(catalog: str) -> str:
     """The folder a relative package URL is resolved against."""
     if catalog.startswith("file://"):
@@ -308,11 +424,20 @@ def stage(plan: dict, channel: str = "all") -> dict:
     STAGE_ROOT.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix="stage-", dir=str(STAGE_ROOT)))
     written: dict[str, dict] = {}
+    ids = sorted(extensions)
     try:
-        for ext_id, item in sorted(extensions.items()):
+        for n, ext_id in enumerate(ids):
+            item = extensions[ext_id]
             if not item["url"]:
                 raise RuntimeError(f"{ext_id}: catalog names no package")
-            data = http_bytes(item["url"])
+            # Byte-accurate progress: each package owns its slice of the
+            # whole-operation DOWNLOADING range (5..55).
+            slice_span = 50 // max(len(ids), 1)
+            rep = DownloadProgress(slice_start=5 + n * slice_span, slice_span=slice_span)
+            tmp_pkg = staging / f"{ext_id}.rvx.part"
+            total = http_stream(item["url"], tmp_pkg)
+            data = tmp_pkg.read_bytes()
+            tmp_pkg.unlink(missing_ok=True)
             digest = sha256_bytes(data)
             if item["sha256"] and digest != item["sha256"]:
                 raise RuntimeError(f"{ext_id}: SHA-256 {digest[:16]} does not match the catalog")
@@ -321,12 +446,15 @@ def stage(plan: dict, channel: str = "all") -> dict:
             (staging / f"{ext_id}.rvx").write_bytes(data)
             written[ext_id] = {"version": item["version"], "sha256": digest,
                                "bytes": len(data), "url": item["url"]}
+            progress(5 + (n + 1) * 50 // max(len(ids), 1), "VERIFYING")
+        progress(75, "STAGED")
         (staging / "index.json").write_text(json.dumps({
             "schema": SCHEMA, "channel": channel, "reprise_tag": plan.get("reprise_tag", ""),
             "staged_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "extensions": written,
         }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except Exception:
+        progress(100, "FAILED")
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
@@ -373,6 +501,7 @@ def apply_staged(disk: Path, channel: str = "all") -> dict:
     files = sorted(p for p in staged.glob("*.rvx"))
     if not files:
         raise RuntimeError("the staged set is empty")
+    progress(80, "INSTALLING")
 
     if disk.is_dir():
         ext_dir = disk / "Reprise" / "Extensions"
@@ -411,6 +540,7 @@ def apply_staged(disk: Path, channel: str = "all") -> dict:
         state["own"] = dict(entry)
     state["schema"] = SCHEMA
     save_state(state)
+    progress(100, "DONE")
     return {"installed": count, "folder": str(staged), "reprise_tag": meta.get("reprise_tag", ""),
             "extensions": len(meta.get("extensions", {}))}
 
@@ -513,7 +643,15 @@ def prepare_reprise_body(tag: str, channel: str) -> dict | None:
         parts = line.split()
         if len(parts) == 2 and len(parts[0]) == 64:
             sums[parts[1]] = parts[0].lower()
-    zip_bytes = http_bytes(bundle_url)
+    zip_bytes_url = bundle_url
+    progress(5, "DOWNLOADING")
+    zip_dir = Path(tempfile.mkdtemp(prefix="reprise-body-"))
+    zip_tmp = zip_dir / "bundle.zip"
+    try:
+        http_stream(zip_bytes_url, zip_tmp)
+        zip_bytes = zip_tmp.read_bytes()
+    finally:
+        shutil.rmtree(zip_dir, ignore_errors=True)
     want_zip = sums.get("repriseos-classic.zip")
     if want_zip and sha256_bytes(zip_bytes) != want_zip:
         raise RuntimeError("downloaded RepriseOS bundle does not match SHA256SUMS")
