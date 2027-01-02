@@ -167,8 +167,8 @@ install_set() {
         base=$(basename "$f")
         [ "$base" = "$EXCLUDE" ] && continue
         # Credits and Report a Bug were merged into Iridium Credits + Help.
-        if [ -e "$stage/iridium-credits-help.rvx" ]; then
-            case "$base" in credits.rvx|report-bug.rvx) continue ;; esac
+        if [ -e "$stage/credits-help.rvx" ]; then
+            case "$base" in credits.rvx|report-bug.rvx|iridium-credits-help.rvx) continue ;; esac
         fi
         # Folder Sync 0.1.7 is no longer seeded; keep a copy the owner installed.
         if [ "$base" = folder-sync.rvx ] && [ ! -e "$stage/folder-sync.rvx" ] &&

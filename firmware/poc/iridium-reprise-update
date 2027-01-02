@@ -392,12 +392,14 @@ def install(volume: Path, rvx_dir: Path, tag: str | None) -> int:
         if target.is_dir():
             # An extension the release does not ship belongs to the device or to
             # another module; an update must not delete it.
-            merged = (rvx_dir / "iridium-credits-help.rvx").is_file()
+            merged = (rvx_dir / "credits-help.rvx").is_file()
             for extra in sorted(target.glob("*.rvx")):
                 if extra.name in EXCLUDED_FILES:
                     continue
-                # Credits and Report a Bug were merged into Iridium Credits + Help.
-                if merged and extra.name in {"credits.rvx", "report-bug.rvx"}:
+                # Credits and Report a Bug were merged into Iridium Credits +
+                # Help; Help / Credits (credits-help) replaces that extension.
+                if merged and extra.name in {"credits.rvx", "report-bug.rvx",
+                                             "iridium-credits-help.rvx"}:
                     continue
                 if (extra.name == "folder-sync.rvx" and
                         sha256(extra.read_bytes()) == OLD_FOLDER_SYNC):
