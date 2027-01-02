@@ -1857,7 +1857,7 @@ static void menu_build(struct menu *m, int id)
         menu_add(m, "Onboarding and resets make FAT32", NULL, ROW_NOTE, 0);
         if (access("/usr/bin/iridium-flavour", X_OK) == 0)
             menu_add(m, "Flavour", "Developer Only", ROW_TOOL, TOOL_FLAVOUR);
-        if (has_retail || has_reprise)
+        if (access(CLASSIC_OSOS, R_OK) == 0 || access(CLASSIC_REPRISE, R_OK) == 0)
             menu_add(m, "RepriseOS", file_flag_on(IRIDIUM_STATE "/repriseos", 1)
                          ? "iPod Classic boots RepriseOS" : "iPod Classic boots the stock firmware",
                      ROW_TOOL, TOOL_REPRISEOS);
