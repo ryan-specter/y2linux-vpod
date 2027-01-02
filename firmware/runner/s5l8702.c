@@ -2036,6 +2036,14 @@ __attribute__((weak)) void video_note_aac(const uint8_t *data, uint32_t len)
 {
     (void)data; (void)len;
 }
+__attribute__((weak)) void video_note_decoded(unsigned frames, const void *pcm)
+{
+    (void)frames; (void)pcm;
+}
+__attribute__((weak)) void video_note_audio_out(const void *pcm, unsigned frames, unsigned rate)
+{
+    (void)pcm; (void)frames; (void)rate;
+}
 __attribute__((weak)) void video_note_vpu(void) { }
 /* Hosts that do not link video.c have no host decoder helper: the guest's
  * VPU decodes the film itself. */
@@ -4812,6 +4820,7 @@ static void dmac_drain_channel(int which, int ch, uint64_t now_us) {
                 }
                 src = tmp;
             }
+            video_note_audio_out(src, bytes / 4u, s5l.i2s_bytes_per_sec / 4u);
             if (src) i2s_out(src, bytes);
             if (sinc) c->src += bytes;
             uint32_t dur_us = dmac_audio_dur(which, ch, bytes);
@@ -8563,10 +8572,12 @@ static unsigned dsp_job(uint32_t posted) {
         } else if (!aac) {
             if (!dsp.warned++) fprintf(stderr, "dsp: a %u-byte job is not an MPEG or AAC frame (%02x %02x); no output\n",
                                        n, n ? dsp.in[0] : 0u, n > 1u ? dsp.in[1] : 0u);
+            video_note_decoded(0, NULL);
             return 0;
         } else {
             got = (unsigned)aac;
         }
+        video_note_decoded(got, dsp.pcm);
     } else {
         /* The decoder accepts a frame only when the next frame's header follows it,
          * and a job carries one frame, so its own header is repeated behind it. */
@@ -8757,6 +8768,7 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
             fprintf(stderr, "capture: i2s %02x <= %08x\n", o, val);
         if (o / 4u < sizeof s5l.i2s_reg / 4u) s5l.i2s_reg[o / 4u] = val;
         if (o == 0x10u) {
+            video_note_audio_out(&val, (uint32_t)orig_size / 4u, s5l.i2s_bytes_per_sec / 4u);
             i2s_out(&val, (uint32_t)orig_size);
         } else if (o == 0x40u && val > 0) {
             /* I2SCLKDIV = MCLK / rate. It is only a fallback: the 32 kHz

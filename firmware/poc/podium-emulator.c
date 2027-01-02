@@ -5411,6 +5411,8 @@ static int runner_start(struct runtime *runtime, struct panel *panel)
                                 VPOD_SYNC_STAMP))
             fprintf(stderr, "emulator: the drive or its library is newer than the saved snapshot: cold boot\n");
         setenv("FRAMES_FIFO", runtime->fifo_path, 1);
+        /* Film sound clock: aplay -B 260000 (260 ms buffer) + pipe/device. */
+        setenv("VPOD_AV_LAG_MS", "300", 0);
         setenv("VPOD_MACHINE", g_classic ? "classic" : "video", 1);
         /* The Classic body's early boot gates itself on a hardware-revision
          * word: the function at guest 0x082B32E4 returns 0 unless the high
