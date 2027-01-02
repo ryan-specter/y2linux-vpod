@@ -89,7 +89,8 @@ new one) can bring to players.
 ## Userspace packages (`apk`)
 
 Iridium and vPod userspace packages update from a signed Alpine (`apk`)
-repository on the project's GitHub Pages site, without flashing:
+repository on the project's GitHub Pages site, without flashing (live since
+2027-01-02, origin/main commit `2553627f`):
 
 - **Directory URL (index + packages):** `https://ryan-specter.github.io/y2linux-vpod/apk/v1/armv7/`
 - **Public key:** `https://ryan-specter.github.io/y2linux-vpod/apk/v1/keys/iridium-apk-20261222.rsa.pub` (RSA-4096, key id `iridium-apk-20261222`; the same key signs the package and the index)
@@ -121,9 +122,10 @@ index`, signs `APKINDEX.tar.gz` with the persistent RSA-4096 key
 `~/.config/vpod/keys/iridium-apk-20261222.rsa`, mode 0600), keeps the newest
 3 versions of each package, and writes `SHA256SUMS`.
 
-Checked in an `alpine:3.20` armv7 container (`apk-tools 2.14.4`): with only
-the published public key, `apk --repository <repo> update` verifies the
-signed index and `apk --repository <repo> add vpod` installs `vpod-0.10.2-r1`
+Checked over the public URL in an `alpine:3.20` armv7 container (`apk-tools
+2.14.4`): with only the published public key, `apk --repository
+https://ryan-specter.github.io/y2linux-vpod/apk/v1 update` verifies the
+signed index and `apk --repository ... add vpod` installs `vpod-0.10.2-r1`
 with its dependencies; both versions are listed in the index; `vpod-host
 --self-test` and `vpod-classic --self-test` pass. Not yet checked on a Y2
 player: the on-device `iridium-pkg` update and rollback path is not built yet.

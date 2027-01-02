@@ -1,6 +1,6 @@
 # Iridium Alpine (`apk`) Package Update Plan
 
-**Status:** Partly implemented (2027-01-02): the signed Alpine repository for the first package, `vpod` (versions `0.10.1-r1` and `0.10.2-r1`), is in the site tree at `www/apk/v1/` (section 3, "Published repository"); the 9-package split, `iridium-keys`, `iridium-pkg` and the on-player update path are still open. Verified in an `alpine:3.20` armv7 container; not run on a Y2 player.  
+**Status:** Partly implemented (2027-01-02): the signed Alpine repository for the first package, `vpod` (versions `0.10.1-r1` and `0.10.2-r1`), is published on GitHub Pages at `https://ryan-specter.github.io/y2linux-vpod/apk/v1/armv7/` (section 3, "Published repository"); the 9-package split, `iridium-keys`, `iridium-pkg` and the on-player update path are still open. Verified over the public URL in an `alpine:3.20` armv7 container; not run on a Y2 player.  
 **Date:** 2026-12-22 (hosting published 2027-01-02)  
 **Scope:** Self-updating Iridium and vPod userspace packages on the Innioasis Y2 after a single first-install flash.  
 **Mission:** Serves the delivery and maintenance workstream (`docs/plan/13-delivery.md`). Replaces full-image reflashing for userspace updates while keeping Y2Linux base OS updates on the existing signed recovery OTA (`firmware/iridium_channel.py`) and keeping syncing, scroll-wheel mapping, GUI performance, and audio unregressed.
@@ -131,7 +131,8 @@ Do **not** run `apk --root /` on Y2Linux.
 
 ### Published repository (2027-01-02)
 
-- **Directory URL (index + packages):** `https://ryan-specter.github.io/y2linux-vpod/apk/v1/armv7/` — files live at `www/apk/v1/armv7/` in the site tree.
+- **Status:** live on GitHub Pages (origin/main commit `2553627f`, pushed 2027-01-02 06:05Z; Pages published 06:09Z). Verified 2027-01-02 06:12-06:45Z: all five public files HTTP 200 with expected sizes, downloaded SHA-256s match, `SHA256SUMS` checks OK, and an `alpine:3.20` armv7 container with only the published key verified the signed index and installed `vpod-0.10.2-r1`.
+- **Directory URL (index + packages):** `https://ryan-specter.github.io/y2linux-vpod/apk/v1/armv7/` — published from `www/apk/v1/armv7/` in the site tree.
 - **One-line `/etc/apk/repositories` entry** (for `/data/iridium/pkgroot/etc/apk/repositories`; never Alpine `main`/`community`):
   `https://ryan-specter.github.io/y2linux-vpod/apk/v1`
   (`apk` appends `armv7/APKINDEX.tar.gz` to a repository line, so the entry is the parent of the `armv7/` directory; verified with apk-tools 2.14.4 in an `alpine:3.20` armv7 container, which fetched `armv7/APKINDEX.tar.gz` and `armv7/vpod-0.10.2-r1.apk` from the repository root).
