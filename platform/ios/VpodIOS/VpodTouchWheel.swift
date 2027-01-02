@@ -322,6 +322,10 @@ struct VpodWheelReposition {
         liftAngleDeg = 0
     }
 
+    mutating func setPhase(_ angleDeg: Double) {
+        phaseDeg = Self.wrap360(angleDeg)
+    }
+
     mutating func addTurn(_ deltaDeg: Double) {
         phaseDeg = Self.wrap360(phaseDeg + deltaDeg)
     }
@@ -334,13 +338,14 @@ struct VpodWheelReposition {
     }
 
     /// Landing for a touch placed at `point` relative to the remembered wheel
-    /// and the angle the finger lifted at. Nil when no wheel is remembered or
-    /// the touch is too near its centre to give a reliable angle.
+    /// and the current virtual phase. Absolute re-anchor prevents drift across
+    /// repeated lifts and re-placements. Nil when no wheel is remembered or the
+    /// touch is too near its centre to give a reliable angle.
     @discardableResult
     mutating func land(newPoint: CGPoint) -> Double? {
         guard let g = restGeometry else { return nil }
         guard g.distance(newPoint) >= Self.landingSlop else { return nil }
-        let delta = Self.wrap180(g.angle(newPoint) - liftAngleDeg)
+        let delta = Self.wrap180(g.angle(newPoint) - phaseDeg)
         return land(deltaDeg: delta)
     }
 
@@ -415,7 +420,18 @@ final class VpodTouchWheel {
     static let holdDelay = 0.5
     /// Pace of a straight swipe held away from where it began.
     static let repeatInterval = 0.18
+    /// Reposition landing sweep limits so the guest driver accepts jumps as scrolling.
+    static let landSweepMaxDeg = 45.0
+    static let landSweepInterval = 0.02
     static let slop: CGFloat = 10
+
+    /// Split a landing angle delta into equal sweep steps of at most 45 degrees.
+    static func landSweepSteps(deltaDeg: Double) -> [Double] {
+        guard deltaDeg != 0 else { return [] }
+        if abs(deltaDeg) <= 3.0 { return [deltaDeg] }
+        let n = max(1, Int(ceil(abs(deltaDeg) / landSweepMaxDeg)))
+        return Array(repeating: deltaDeg / Double(n), count: n)
+    }
 
     var send: ([UInt8]) -> Void = { _ in }
     /// Guest clicker state (`FRAMEOUT_EVENT_CLICKER`, IPE1 kind 8). While Off
@@ -445,6 +461,9 @@ final class VpodTouchWheel {
     var floating = VpodFloatingWheelState()
     private var reposition = VpodWheelReposition()
     private var freeScrollLanded = false
+    private var landSweepQueue: [Double] = []
+    private var landSweepNextAt = 0.0
+    private var landSweepPhase = 0.0
     /// Current virtual finger angle for free-scroll placement (degrees, 0 = 12 o'clock).
     var freeScrollPhaseDeg: Double { reposition.phaseDeg }
 
@@ -489,8 +508,9 @@ final class VpodTouchWheel {
 
     var isActive: Bool { !fingers.isEmpty }
     var heldButtons: Set<VpodWheelButton> { Set(held.values) }
-    /// True while a delayed button edge still needs a tick.
-    var hasPendingEdges: Bool { wire.hasPending }
+    /// True while a delayed button edge or landing sweep still needs a tick.
+    var hasPendingEdges: Bool { wire.hasPending || !landSweepQueue.isEmpty }
+    var hasPendingLandSweep: Bool { !landSweepQueue.isEmpty }
     /// Where the scrolling finger is, for the tracking cue.
     var finger: CGPoint? { primary.flatMap { fingers[$0] } }
     /// True while the current gesture, combo included, belongs to `fixed`.
@@ -564,11 +584,31 @@ final class VpodTouchWheel {
             kind = .floating
             wheel = rest
             freeScrollLanded = true
+            let before = reposition.phaseDeg
             startButton = wheel.button(p)
             lastAngle = wheel.angle(p)
-            _ = reposition.land(newPoint: p)
+            if let target = reposition.land(newPoint: p) {
+                let delta = VpodWheelReposition.wrap180(target - before)
+                let steps = Self.landSweepSteps(deltaDeg: delta)
+                if !steps.isEmpty {
+                    reposition.setPhase(before)
+                    landSweepPhase = target
+                    landSweepQueue = steps
+                    if startButton != .select {
+                        let first = landSweepQueue.removeFirst()
+                        reposition.addTurn(first)
+                        touchDownAtPhase()
+                        landSweepNextAt = time + Self.landSweepInterval
+                    } else {
+                        landSweepNextAt = time
+                    }
+                } else if startButton != .select {
+                    touchDownAtPhase()
+                }
+            } else if startButton != .select {
+                touchDownAtPhase()
+            }
             if floating.isVisible { floating.updateFingerCue(touchX: p.x, touchY: p.y, now: time) }
-            if startButton != .select { touchDownAtPhase() }
             return
         } else {
             reposition.resetFromIdle()
@@ -621,6 +661,36 @@ final class VpodTouchWheel {
     private func raw96ForPhase(_ phase: Double) -> Int {
         let angle = VpodWheelReposition.wrap360(phase)
         return Int((angle / Self.stepDegrees).rounded()) % 96
+    }
+
+    /// Emit the held free-scroll phase without altering ringDown state.
+    private func emitPhasePosition() {
+        guard clickerOn else { return }
+        let phase = reposition.phaseDeg
+        switch feel {
+        case .stepped:
+            raw96 = raw96ForPhase(phase)
+            pad = VpodWheelGeometry.wirePos(raw96: raw96)
+            send(VpodKeyByte.touchPositionBytes(pad))
+        case .absolute:
+            pad = padForPhase(phase)
+            send(VpodKeyByte.touchPositionBytes(pad))
+        case .relative:
+            break
+        }
+    }
+
+    private func drainLandSweep(time: Double) {
+        while !landSweepQueue.isEmpty && time >= landSweepNextAt {
+            let step = landSweepQueue.removeFirst()
+            reposition.addTurn(step)
+            if ringDown {
+                emitPhasePosition()
+            } else {
+                touchDownAtPhase()
+            }
+            landSweepNextAt = time + Self.landSweepInterval
+        }
     }
 
     /// Touch-down at the held free-scroll phase, never an absolute re-anchor.
@@ -863,6 +933,11 @@ final class VpodTouchWheel {
         guard ringDown else {
             if kind == .floating && freeScrollLanded {
                 // Dragging out of the Select centre keeps the landed phase.
+                if !landSweepQueue.isEmpty {
+                    let first = landSweepQueue.removeFirst()
+                    reposition.addTurn(first)
+                    landSweepNextAt = time + Self.landSweepInterval
+                }
                 touchDownAtPhase()
             } else {
                 if kind == .floating { reposition.freshPlace(angleDeg: a) }
@@ -947,6 +1022,7 @@ final class VpodTouchWheel {
     /// and keep scrolling while a straight swipe is held out like a joystick.
     func tick(time: Double) {
         sendWire(wire.tick(time))
+        drainLandSweep(time: time)
         if kind == .linear, let p = finger, time >= nextRepeat {
             nextRepeat = time + Self.repeatInterval
             let dy = p.y - start.y
@@ -994,6 +1070,10 @@ final class VpodTouchWheel {
     /// Release everything without clicking: cancelled touches, lost focus,
     /// a layout change, the hold switch or a stopped guest.
     func cancel(time: Double = 0) {
+        if !landSweepQueue.isEmpty {
+            reposition.setPhase(landSweepPhase)
+            landSweepQueue = []
+        }
         fingers = [:]
         held = [:]
         pressed = [:]
@@ -1008,6 +1088,10 @@ final class VpodTouchWheel {
     }
 
     private func finish(_ time: Double) {
+        if !landSweepQueue.isEmpty {
+            reposition.setPhase(landSweepPhase)
+            landSweepQueue = []
+        }
         lift()
         if kind == .floating && moved {
             // A real free-scroll gesture leaves its wheel geometry, virtual

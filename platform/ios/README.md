@@ -270,9 +270,31 @@ the guest and boots RepriseOS straight into the game.
   VPOD_STORE_BUILD=1`) list RepriseOS homebrew games only, with click-wheel
   games from a file.
 
-The guest runs in full-screen mode. Reopening **Game Shelf…** returns to the
-shelf; iOS does not receive an automatic game-exit event from the shared
-runner yet, so returning is manual.
+The guest runs in full-screen mode under `VPOD_PLAY`. The host handles
+`FRAMEOUT_EVENT_GAME_LIFE` (kind 7): it veils the guest LCD until a game is
+running (unless **Expose Full Firmware** is enabled in the **vPod Play** menu),
+returns automatically to the shelf when the game exits, and relabels
+**Restart** to **Change game**. `stageLaunch` also seeds the exact 6-byte
+`usb-debug` extension settings (`0003` on, `0002` off).
+
+## Gaming Extras
+
+Controls > **Gaming Extras** wires the shared save-state, pause, and rewind
+host contract (`docs/GAMING-EXTRAS.md`) through `VpodGamingExtras.swift` and
+`vpod_ios_config_t`: `Enable Gaming Extras` defaults **on** in `VPOD_PLAY` and
+**off** in regular vPod, passing `VPOD_GAMING_EXTRAS`, `VPOD_GAMING_DIR`
+(`Documents/GamingStates`), `VPOD_GAMING_GAME`, `VPOD_REWIND_INTERVAL_MS=1000`,
+and `VPOD_REWIND_MB=48`. Menu actions write atomic `gx.cmd` files and read
+`gx.state`.
+
+## Progress and fork backups
+
+`VpodInstallProgress.swift` streams downloads in Get More, the Play catalog,
+and RepriseOS updates with rolling 3-second throughput, percent, bytes, and ETA.
+`VpodGetMore.swift` unwraps single nested game `.zip` containers (ignoring
+`__MACOSX`). `VpodStorage.backupRockboxForks` copies `.rockbox`, `.podbox`,
+and `.rockpod` into `Documents/Drive/.vpod-store/backups/<UTC stamp>/` with
+`backup.json` before `startFresh`, installs, and updates.
 
 ## Updates
 

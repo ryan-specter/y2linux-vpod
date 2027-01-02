@@ -224,6 +224,25 @@ enum VpodPlayStore {
         return out.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
+    private static let lastGameKey = "vpod.play.lastGame"
+
+    static var lastGameId: String {
+        get { UserDefaults.standard.string(forKey: lastGameKey) ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: lastGameKey) }
+    }
+
+    /// Seed the usb-debug extension settings so Play builds boot with USB debug
+    /// enabled (exact 6-byte binary records, never NUL-truncated strings).
+    static func seedUsbDebug(drive: URL) {
+        let fm = FileManager.default
+        let dir = drive.appendingPathComponent("Reprise/Data/Extensions/usb-debug/.settings", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let onBytes = Data([0x01, 0x04, 0x01, 0x00, 0x00, 0x00])
+        let offBytes = Data([0x01, 0x04, 0x00, 0x00, 0x00, 0x00])
+        try? onBytes.write(to: dir.appendingPathComponent("0003"), options: .atomic)
+        try? offBytes.write(to: dir.appendingPathComponent("0002"), options: .atomic)
+    }
+
     /// Install the play-launcher RVX (when bundled) and stage the one-shot
     /// launch request the extension reads at boot. The guest must be stopped.
     static func stageLaunch(drive: URL, bundle: URL, gameId: String) throws {
@@ -252,6 +271,8 @@ enum VpodPlayStore {
         let reqDir = drive.appendingPathComponent("Reprise/Data/Extensions/play-launcher")
         try fm.createDirectory(at: reqDir, withIntermediateDirectories: true)
         try (id + "\n").write(to: reqDir.appendingPathComponent("request"), atomically: true, encoding: .utf8)
+        seedUsbDebug(drive: drive)
+        lastGameId = id
     }
 }
 
@@ -610,21 +631,31 @@ final class VpodPlayCatalogController: UITableViewController, UIDocumentPickerDe
     }
 
     private func install(_ item: GetMoreItem) {
+        let name = VpodPlayStore.storeDisplayName(item.name)
         let run = { [weak self] in
             guard let self else { return }
             let all = self.items
+            let progress = UIAlertController(title: "Installing \(name)", message: "Starting download…", preferredStyle: .alert)
+            self.present(progress, animated: true)
             DispatchQueue.global(qos: .userInitiated).async {
                 var failure: String?
                 do {
-                    try GetMoreInstaller.install(item, all: all, drive: self.session.drive)
+                    try GetMoreInstaller.install(item, all: all, drive: self.session.drive) { snap in
+                        DispatchQueue.main.async {
+                            let detail = snap.detailText
+                            progress.message = detail.isEmpty ? "\(snap.percent)%" : "\(snap.percent)% · \(detail)"
+                        }
+                    }
                     try VpodPlayStore.stageLaunch(drive: self.session.drive, bundle: Bundle.main.bundleURL, gameId: item.id)
                 } catch { failure = error.localizedDescription }
                 DispatchQueue.main.async {
-                    if let failure {
-                        self.alert("Could not install \(VpodPlayStore.storeDisplayName(item.name))", failure)
-                        self.tableView.reloadData()
-                    } else {
-                        self.onLaunch()
+                    progress.dismiss(animated: true) {
+                        if let failure {
+                            self.alert("Could not install \(name)", failure)
+                            self.tableView.reloadData()
+                        } else {
+                            self.onLaunch()
+                        }
                     }
                 }
             }
@@ -632,7 +663,7 @@ final class VpodPlayCatalogController: UITableViewController, UIDocumentPickerDe
         if session.running {
             session.stopForInstall { ok in
                 DispatchQueue.main.async {
-                    if ok { run() } else { self.alert("Could not install \(VpodPlayStore.storeDisplayName(item.name))", "The guest is still stopping. Try again in a moment.") }
+                    if ok { run() } else { self.alert("Could not install \(name)", "The guest is still stopping. Try again in a moment.") }
                 }
             }
         } else { run() }

@@ -134,6 +134,14 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
     private var lastInput = -100.0
     private var stopped = false
     private var didStart = false
+    private var rewindEnabled = false
+    #if VPOD_PLAY
+    private var playGameRunning = false
+    private var exposeFullFirmware: Bool {
+        get { defaults.bool(forKey: "vpod.play.exposeFullFirmware") }
+        set { defaults.set(newValue, forKey: "vpod.play.exposeFullFirmware") }
+    }
+    #endif
 
     private var fullSurface: Bool {
         get { defaults.bool(forKey: "fullSurface") }
@@ -348,9 +356,22 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
         firstLevel = nil
         wheel.padPerStep = input.system.isProprietaryApple ? 10 : 5
         stopped = false
+        rewindEnabled = false
+        #if VPOD_PLAY
+        playGameRunning = false
+        updatePlayVeil()
+        #endif
         updateBattery()
         updateBar()
-        session.start(input.system, mode: input.mode, repriseos: !input.rawFirmware)
+        let gxOn = VpodGamingExtrasSettings.isEnabled(defaults)
+        let gxGame: String
+        #if VPOD_PLAY
+        gxGame = VpodPlayStore.lastGameId.isEmpty ? input.system.rawValue : VpodPlayStore.lastGameId
+        #else
+        gxGame = input.system.rawValue
+        #endif
+        session.start(input.system, mode: input.mode, repriseos: !input.rawFirmware,
+                      gamingExtras: gxOn, gamingGame: gxGame)
         setDisplayAwake(true)
         driveDeletedNoticeShown = false
         // The Drive folder was deleted in Files before this launch: vPod made
@@ -361,6 +382,17 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
         }
         session.driveRecreated = false
     }
+
+    #if VPOD_PLAY
+    private func updatePlayVeil() {
+        let visible = playGameRunning || exposeFullFirmware
+        panel.isHidden = !visible
+        if !visible {
+            status.text = "Starting game…"
+            status.isHidden = false
+        }
+    }
+    #endif
 
     // MARK: First-run storage onboarding
 
@@ -662,6 +694,15 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
     private func handle(_ kind: UInt16, _ value: UInt32) {
         switch kind {
         case 1: haptics.guestClick(value)
+        case 7:
+            #if VPOD_PLAY
+            let wasRunning = playGameRunning
+            playGameRunning = value != 0
+            updatePlayVeil()
+            if wasRunning && !playGameRunning && !exposeFullFirmware {
+                openPlay()
+            }
+            #endif
         case 8:
             // Guest clicker state (FRAMEOUT_EVENT_CLICKER): while Off, no
             // haptics and no ring scrolling; button presses still work.
@@ -775,7 +816,54 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
         // vPod Play menu item (games live under Get More).
         menus.append(UIMenu(title: "vPod Play", image: UIImage(systemName: "gamecontroller"), children: [
             item("Game Shelf…", "square.grid.2x2") { [unowned self] in openPlay() },
+            item("Expose Full Firmware", on: exposeFullFirmware) { [unowned self] in
+                exposeFullFirmware.toggle()
+                updatePlayVeil()
+            },
         ]))
+        #endif
+        let gxOn = VpodGamingExtrasSettings.isEnabled(defaults)
+        var gxChildren: [UIMenuElement] = [
+            item("Enable Gaming Extras", on: gxOn) { [unowned self] in
+                VpodGamingExtrasSettings.setEnabled(!gxOn, defaults)
+                boot()
+            },
+        ]
+        if gxOn {
+            let st = session.gamingState()
+            gxChildren.append(contentsOf: [
+                item(st.paused ? "Resume" : "Pause", st.paused ? "play.fill" : "pause.fill") { [unowned self] in
+                    session.sendGamingCommand(st.paused ? "resume" : "pause")
+                },
+                item("Rewind", "backward.circle", on: rewindEnabled) { [unowned self] in
+                    rewindEnabled.toggle()
+                    session.sendGamingCommand("rewind", rewindEnabled ? "on" : "off")
+                },
+                item("Step Back", "backward.frame") { [unowned self] in
+                    session.sendGamingCommand("rewind", "back")
+                },
+                item("Step Forward", "forward.frame") { [unowned self] in
+                    session.sendGamingCommand("rewind", "fwd")
+                },
+                item("Quick Save", "square.and.arrow.down") { [unowned self] in
+                    session.sendGamingCommand("save", "quick")
+                },
+                item("Quick Load", "square.and.arrow.up") { [unowned self] in
+                    session.sendGamingCommand("load", "quick")
+                },
+                UIMenu(title: "Save Slot", children: (1...3).map { n in
+                    item("Slot \(n)") { [unowned self] in session.sendGamingCommand("save", "slot\(n)") }
+                }),
+                UIMenu(title: "Load Slot", children: (1...3).map { n in
+                    item("Slot \(n)") { [unowned self] in session.sendGamingCommand("load", "slot\(n)") }
+                }),
+            ])
+        }
+        menus.append(UIMenu(title: "Gaming Extras", image: UIImage(systemName: "clock.arrow.circlepath"), children: gxChildren))
+        #if VPOD_PLAY
+        let restartItem = item("Change game", "square.grid.2x2") { [unowned self] in openPlay() }
+        #else
+        let restartItem = item("Restart", "arrow.clockwise") { [unowned self] in boot() }
         #endif
         menus.append(contentsOf: [
             UIMenu(title: "Get More", image: UIImage(systemName: "square.grid.2x2"), children: getMore),
@@ -796,7 +884,7 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
                 updateBattery()
             },
             modes,
-            item("Restart", "arrow.clockwise") { [unowned self] in boot() },
+            restartItem,
             UIMenu(title: "Storage", image: UIImage(systemName: "internaldrive"), children: [
                 item("Drive: Documents/Drive (Files)") { [unowned self] in
                     alert("vPod's drive", "The drive lives in the app's Documents folder — open it in Files under vPod. vPod never touches anything outside it.")
@@ -863,17 +951,27 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
                     let drive = self.session.drive
                     let fw = self.session.userFirmware
                     let osos = self.session.firmware("osos.bin")
+                    let progressAlert = UIAlertController(title: "Updating RepriseOS", message: "Starting download…", preferredStyle: .alert)
+                    self.present(progressAlert, animated: true)
                     DispatchQueue.global(qos: .userInitiated).async {
                         var message: String?
                         var failure: String?
-                        do { message = try VpodRepriseUpdater.update(drive: drive, firmwareDir: fw, osos: osos) }
-                        catch { failure = error.localizedDescription }
+                        do {
+                            message = try VpodRepriseUpdater.update(drive: drive, firmwareDir: fw, osos: osos) { snap in
+                                DispatchQueue.main.async {
+                                    let detail = snap.detailText
+                                    progressAlert.message = detail.isEmpty ? "\(snap.percent)%" : "\(snap.percent)% · \(detail)"
+                                }
+                            }
+                        } catch { failure = error.localizedDescription }
                         DispatchQueue.main.async {
-                            self.boot()
-                            if let failure {
-                                self.alert("Could not update RepriseOS", failure)
-                            } else {
-                                self.alert("RepriseOS updated", message ?? "vPod restarted.")
+                            progressAlert.dismiss(animated: false) {
+                                self.boot()
+                                if let failure {
+                                    self.alert("Could not update RepriseOS", failure)
+                                } else {
+                                    self.alert("RepriseOS updated", message ?? "vPod restarted.")
+                                }
                             }
                         }
                     }

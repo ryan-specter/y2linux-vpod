@@ -605,8 +605,35 @@ enum GetMoreInstaller {
         return try inspectLocalData(data, filename: url.lastPathComponent)
     }
 
+    /// If an outer zip holds no Manifest.plist and contains exactly one nested
+    /// game .zip (ignoring __MACOSX metadata), return that inner zip's bytes.
+    static func unwrapNestedZipIfNeeded(_ data: Data) throws -> Data {
+        guard data.count <= maxZip else { throw GetMoreError("That file is larger than 128 MB.") }
+        let archive = try ZipArchive(data: data)
+        var hasManifest = false
+        var nested: [ZipEntry] = []
+        for e in archive.entries {
+            let rel = e.name.replacingOccurrences(of: "\\", with: "/")
+            if rel.hasSuffix("/") { continue }
+            let parts = rel.split(separator: "/").map(String.init)
+            if parts.contains("__MACOSX") { continue }
+            let base = (parts.last ?? rel).lowercased()
+            if base == "manifest.plist" { hasManifest = true; break }
+            if base.hasSuffix(".zip") && safeMember(rel) && e.uncompressedSize <= maxZip {
+                nested.append(e)
+            }
+        }
+        if !hasManifest && nested.count == 1 {
+            let inner = try archive.data(for: nested[0])
+            guard inner.count <= maxZip else { throw GetMoreError("That file is larger than 128 MB.") }
+            return inner
+        }
+        return data
+    }
+
     private static func inspectLocalData(_ data: Data, filename: String) throws -> LocalBundle {
-        let (archive, entries, files) = try validatedFiles(data)
+        let payload = try unwrapNestedZipIfNeeded(data)
+        let (archive, entries, files) = try validatedFiles(payload)
         let byName = Dictionary(uniqueKeysWithValues: entries.map { ($0.name.replacingOccurrences(of: "\\", with: "/"), $0) })
         // RepriseOS homebrew package: one folder under Reprise/Games or Reprise/Apps.
         var roots = Set<String>()
@@ -800,34 +827,30 @@ enum GetMoreInstaller {
         try writeFile(dest.appendingPathComponent("Manifest.plist"), Data(plistString(.dict(cleaned)).utf8))
     }
 
-    private static func download(_ url: String, sha256: String, timeout: TimeInterval = 120) throws -> Data {
+    private static func download(_ url: String, sha256: String, timeout: TimeInterval = 120,
+                                 onProgress: ((VpodInstallProgressSnapshot) -> Void)? = nil) throws -> Data {
         guard let u = URL(string: url) else { throw GetMoreError("No download address.") }
         var req = URLRequest(url: u)
         req.timeoutInterval = timeout
         req.setValue("vPod-iOS/1.0", forHTTPHeaderField: "User-Agent")
-        let sem = DispatchSemaphore(value: 0)
-        var data: Data?
-        var failed = false
-        URLSession.shared.dataTask(with: req) { d, resp, _ in
-            if let http = resp as? HTTPURLResponse, http.statusCode >= 200, http.statusCode < 300 {
-                data = d
-            } else {
-                failed = true
-            }
-            sem.signal()
-        }.resume()
-        _ = sem.wait(timeout: .now() + timeout + 10)
-        guard !failed, let data else { throw GetMoreError("Download failed. Check the network connection.") }
+        let (fetched, status) = VpodStreamingDownload.fetch(request: req, maxBytes: maxZip,
+                                                            timeout: timeout, onProgress: onProgress)
+        guard status >= 200, status < 300, let data = fetched else {
+            throw GetMoreError("Download failed. Check the network connection.")
+        }
         if !sha256.isEmpty && sha256Hex(data) != sha256 { throw GetMoreError("The download does not match its catalog checksum.") }
         return data
     }
 
-    static func install(_ item: GetMoreItem, all: [GetMoreItem], drive: URL) throws {
+    static func install(_ item: GetMoreItem, all: [GetMoreItem], drive: URL,
+                        onProgress: ((VpodInstallProgressSnapshot) -> Void)? = nil) throws {
         var seen = Set<String>()
-        try install(item, all: all, drive: drive, seen: &seen)
+        _ = try? VpodStorage.backupRockboxForks(drive)
+        try install(item, all: all, drive: drive, seen: &seen, onProgress: onProgress)
     }
 
-    private static func install(_ item: GetMoreItem, all: [GetMoreItem], drive: URL, seen: inout Set<String>) throws {
+    private static func install(_ item: GetMoreItem, all: [GetMoreItem], drive: URL, seen: inout Set<String>,
+                                onProgress: ((VpodInstallProgressSnapshot) -> Void)? = nil) throws {
         guard seen.insert(item.kind + ":" + item.id).inserted else { return }
         let details = installedDetails(drive)
         for need in item.requires {
@@ -835,18 +858,23 @@ enum GetMoreInstaller {
             if let dep = all.first(where: { $0.kind == "extension" && $0.id == need })
                 ?? all.first(where: { $0.kind == "game" && $0.id == need })
                 ?? all.first(where: { $0.kind == "app" && $0.id == need }) {
-                try install(dep, all: all, drive: drive, seen: &seen)
+                try install(dep, all: all, drive: drive, seen: &seen, onProgress: onProgress)
             } else if need != "homebrew" {
                 throw GetMoreError("\(item.name) needs \(need).")
             }
         }
-        let data = try download(item.url, sha256: item.sha256)
+        let data = try download(item.url, sha256: item.sha256, onProgress: onProgress)
+        onProgress?(VpodInstallProgressSnapshot(percent: 80, phase: "INSTALLING",
+                                                bytesDone: Int64(data.count), bytesTotal: Int64(data.count), etaSeconds: 0))
         try installData(data, kind: item.kind, id: item.id, drive: drive)
+        onProgress?(VpodInstallProgressSnapshot(percent: 100, phase: "DONE",
+                                                bytesDone: Int64(data.count), bytesTotal: Int64(data.count), etaSeconds: 0))
     }
 
     static func installLocalFile(_ url: URL, drive: URL) throws -> LocalBundle {
         let data = try Data(contentsOf: url)
         let bundle = try inspectLocalData(data, filename: url.lastPathComponent)
+        _ = try? VpodStorage.backupRockboxForks(drive)
         try installData(data, kind: bundle.kind, id: bundle.id, drive: drive)
         return bundle
     }
@@ -859,7 +887,8 @@ enum GetMoreInstaller {
             try? FileManager.default.removeItem(at: removed)
             return
         }
-        let (archive, entries, _) = try validatedFiles(data)
+        let payload = try unwrapNestedZipIfNeeded(data)
+        let (archive, entries, _) = try validatedFiles(payload)
         if kind == "clickwheel" {
             try writeClickwheel(archive, entries: entries, id: id, drive: drive)
         } else {
@@ -1079,6 +1108,11 @@ final class VpodGetMoreController: NSObject, UIDocumentPickerDelegate {
             }
             let drive = self.drive
             let catalog = self.catalog
+            let showProgress = !remove && localFile == nil
+            let progressAlert = showProgress
+                ? UIAlertController(title: "Installing \(item.name)", message: "Starting download…", preferredStyle: .alert)
+                : nil
+            if let progressAlert { (self.host ?? self.presenter)?.present(progressAlert, animated: true) }
             DispatchQueue.global(qos: .userInitiated).async {
                 var failure: String?
                 do {
@@ -1088,21 +1122,33 @@ final class VpodGetMoreController: NSObject, UIDocumentPickerDelegate {
                     } else if remove {
                         try GetMoreInstaller.remove(item, drive: drive)
                     } else {
-                        try GetMoreInstaller.install(item, all: catalog, drive: drive)
+                        try GetMoreInstaller.install(item, all: catalog, drive: drive) { snap in
+                            DispatchQueue.main.async {
+                                let detail = snap.detailText
+                                progressAlert?.message = detail.isEmpty ? "\(snap.percent)%" : "\(snap.percent)% · \(detail)"
+                            }
+                        }
                     }
                 } catch {
                     failure = error.localizedDescription
                 }
                 DispatchQueue.main.async {
-                    self.host?.dismiss(animated: true) {
-                        self.onRestart()
-                        if let failure {
-                            self.alert("Could not \(remove ? "remove" : "install") \(item.name)", failure)
-                        } else if remove {
-                            self.alert("Removed \(item.name)", "vPod restarted.")
-                        } else {
-                            self.alert("Installed \(item.name)", "vPod restarted to finish.\n\nYour music and settings are kept.")
+                    let finish: () -> Void = {
+                        self.host?.dismiss(animated: true) {
+                            self.onRestart()
+                            if let failure {
+                                self.alert("Could not \(remove ? "remove" : "install") \(item.name)", failure)
+                            } else if remove {
+                                self.alert("Removed \(item.name)", "vPod restarted.")
+                            } else {
+                                self.alert("Installed \(item.name)", "vPod restarted to finish.\n\nYour music and settings are kept.")
+                            }
                         }
+                    }
+                    if let progressAlert {
+                        progressAlert.dismiss(animated: false, completion: finish)
+                    } else {
+                        finish()
                     }
                 }
             }

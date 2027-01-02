@@ -40,6 +40,9 @@ typedef struct {
     const char *emu_mode;           /* "performance" (default) or "accurate" */
     int is_folder_drive;            /* 1 = VDISK folder mode, 0 = argv[2] image + DISK_WRITE=1 */
     int jit_entitled;               /* 0 sets VPOD_NO_JIT=1 for W^X-safe interpreter mode */
+    int gaming_extras;              /* 1 enables save states, pause and rewind */
+    const char *gaming_dir;         /* persistent per-guest save-state slot folder */
+    const char *gaming_game;        /* guest tag for save-state slots */
 } vpod_ios_config_t;
 
 /* Starts vpod_runner_main on a background pthread. Returns 0 on success, -1 on error.

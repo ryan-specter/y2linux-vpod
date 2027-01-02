@@ -135,7 +135,22 @@ final class VpodSession {
     /// Stop any running guest, import waiting tracks and boot `system`.
     /// With `repriseos` off, iPod Classic boots the stock firmware instead of
     /// the RepriseOS body (the app's RepriseOS toggle); forks are unaffected.
-    func start(_ system: VpodGuestSystem, mode: VpodEmulationMode, repriseos: Bool = true) {
+    private var gamingSeq = 0
+
+    func gamingState() -> VpodGamingState {
+        let tmp = NSTemporaryDirectory() + "vpod"
+        return VpodGamingCommand.readState(from: tmp) ?? .empty
+    }
+
+    @discardableResult
+    func sendGamingCommand(_ verb: String, _ arg: String = "") -> Int {
+        let tmp = NSTemporaryDirectory() + "vpod"
+        gamingSeq = VpodGamingCommand.send(verb, arg, to: tmp, seq: gamingSeq)
+        return gamingSeq
+    }
+
+    func start(_ system: VpodGuestSystem, mode: VpodEmulationMode, repriseos: Bool = true,
+               gamingExtras: Bool = false, gamingGame: String = "") {
         running = false
         liftPending = false
         generation += 1
@@ -171,10 +186,15 @@ final class VpodSession {
             Self.preinstallGames(drive: drive, bundle: dir)
             let part = system.isProprietaryApple ? (partition(in: userFirmware) ?? partition(in: bundled)) : nil
             let tmp = NSTemporaryDirectory() + "vpod"
-            let strings = [body.path, drive.path, part?.path ?? "", tmp, mode.rawValue].map { strdup($0)! }
+            let gamingDir = docs.appendingPathComponent("GamingStates").path
+            let gamingTag = gamingGame.isEmpty ? system.rawValue : gamingGame
+            let strings = [body.path, drive.path, part?.path ?? "", tmp, mode.rawValue, gamingDir, gamingTag].map { strdup($0)! }
             defer { strings.forEach { free($0) } }
             var cfg = vpod_ios_config_t(body_path: strings[0], drive_path: strings[1], firmware_part_path: strings[2],
-                                        tmp_dir: strings[3], emu_mode: strings[4], is_folder_drive: 1, jit_entitled: VpodJitProbe.available ? 1 : 0)
+                                        tmp_dir: strings[3], emu_mode: strings[4], is_folder_drive: 1,
+                                        jit_entitled: VpodJitProbe.available ? 1 : 0,
+                                        gaming_extras: gamingExtras ? 1 : 0,
+                                        gaming_dir: strings[5], gaming_game: strings[6])
             guard vpod_ios_start(&cfg) == 0 else { status("\(system.title) could not start.", gen); return }
             lock.lock(); pumping = true; lock.unlock()
             let done = DispatchSemaphore(value: 0)

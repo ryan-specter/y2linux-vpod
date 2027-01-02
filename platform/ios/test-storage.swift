@@ -29,11 +29,25 @@ let pending = root.appendingPathComponent("Import", isDirectory: true)
 try fm.createDirectory(at: pending, withIntermediateDirectories: true)
 try "wait".write(to: pending.appendingPathComponent("b.mp3"), atomically: true, encoding: .utf8)
 
+// Rockbox/fork folders are backed up under .vpod-store/backups/<stamp>/ with
+// backup.json and survive startFresh.
+let rb = drive.appendingPathComponent(".rockbox", isDirectory: true)
+try fm.createDirectory(at: rb, withIntermediateDirectories: true)
+try "theme=dark\n".write(to: rb.appendingPathComponent("config.cfg"), atomically: true, encoding: .utf8)
+let backupDir = try VpodStorage.backupRockboxForks(drive)
+check(backupDir != nil, "fork backup created")
+let metaURL = backupDir!.appendingPathComponent("backup.json")
+check(fm.fileExists(atPath: metaURL.path), "backup.json written")
+let metaObj = try JSONSerialization.jsonObject(with: Data(contentsOf: metaURL)) as? [String: Any]
+check((metaObj?["fork"] as? [String]) == [".rockbox"] && (metaObj?["files"] as? Int) == 1,
+      "backup.json records fork and file count")
 let removed = try VpodStorage.startFresh(drive)
 check(removed >= 1, "fresh removed the drive contents (\(removed))")
 check(!VpodStorage.driveHasContent(drive), "drive is fresh")
 check(fm.fileExists(atPath: pending.appendingPathComponent("b.mp3").path),
       "files outside the drive survive")
+check(fm.fileExists(atPath: metaURL.path),
+      "fork backups survive startFresh")
 check(try VpodStorage.startFresh(drive) == 0, "fresh on a bare drive removes nothing")
 
 // Drive-loss fail-soft: the Drive folder deleted in Files, then the app's

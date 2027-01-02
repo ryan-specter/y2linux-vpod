@@ -33,6 +33,8 @@ swiftc -warnings-as-errors -typecheck \
     "$SRC/VpodBattery.swift" \
     "$SRC/VpodNotices.swift" \
     "$SRC/VpodStorage.swift" \
+    "$SRC/VpodGamingExtras.swift" \
+    "$SRC/VpodInstallProgress.swift" \
     "$SRC/VpodTouchWheel.swift" \
     "$SRC/VpodWheelArt.swift" \
     "$SRC/VpodHaptics.swift" \
@@ -67,14 +69,18 @@ ios_sdk="${VPOD_IOS_SDK:-/Applications/Xcode.app/Contents/Developer/Platforms/iP
 if [ -d "$ios_sdk" ] && [ -x /usr/bin/swiftc ]; then
     duo=""
     if grep -Rqs reservedRegions "$ios_sdk/System/Library/Frameworks/UIKit.framework/"; then duo="-DVPOD_DUO_SDK"; fi
-    # shellcheck disable=SC2086
-    if /usr/bin/swiftc -sdk "$ios_sdk" -target arm64-apple-ios15.0-simulator -swift-version 5 $duo \
-        -import-objc-header "$SRC/VpodRunnerBridge.h" -typecheck "$SRC"/*.swift; then
-        echo "ios-15-typecheck: PASS (arm64-apple-ios15.0-simulator${duo:+ with Duo SDK})"
-    else
-        echo "FAIL: iOS 15 app type-check" >&2
-        exit 1
-    fi
+    for variant in "default:" "store:-DVPOD_STORE_BUILD" "play:-DVPOD_PLAY" "play-store:-DVPOD_PLAY -DVPOD_STORE_BUILD"; do
+        vname="${variant%%:*}"
+        vflags="${variant#*:}"
+        # shellcheck disable=SC2086
+        if /usr/bin/swiftc -sdk "$ios_sdk" -target arm64-apple-ios15.0-simulator -swift-version 5 $duo $vflags \
+            -import-objc-header "$SRC/VpodRunnerBridge.h" -typecheck "$SRC"/*.swift; then
+            echo "ios-15-typecheck ($vname): PASS (arm64-apple-ios15.0-simulator${duo:+ with Duo SDK})"
+        else
+            echo "FAIL: iOS 15 app type-check ($vname)" >&2
+            exit 1
+        fi
+    done
 else
     echo "ios-15-typecheck: SKIP (no iPhoneSimulator SDK; build.sh host still checks the shared model)"
 fi
@@ -418,6 +424,40 @@ if let ev = VpodFrameEvent.parse(header16: blHdr) {
 runTouchWheelTests()
 runPressureWheelTests()
 
+// 6b. Gaming Extras settings, gx.cmd atomic write, and gx.state parse
+let gxSuite = "vpod.test.gx.\(UUID().uuidString)"
+let gxDefaults = UserDefaults(suiteName: gxSuite)!
+defer { gxDefaults.removePersistentDomain(forName: gxSuite) }
+check(!VpodGamingExtrasSettings.isEnabled(gxDefaults), "gaming extras default off on regular vPod")
+VpodGamingExtrasSettings.setEnabled(true, gxDefaults)
+check(VpodGamingExtrasSettings.isEnabled(gxDefaults), "gaming extras persists on")
+check(VpodGamingCommand.validSlot("slot_1-a"), "valid slot")
+check(!VpodGamingCommand.validSlot("Bad Slot"), "reject invalid slot")
+let gxTmp = CommandLine.arguments[1] + "/gx"
+let gxSeq = VpodGamingCommand.send("save", "slot1", to: gxTmp, seq: 4)
+check(gxSeq == 5, "gx seq increments")
+let gxCmd = try! String(contentsOfFile: gxTmp + "/gx.cmd", encoding: .utf8)
+check(gxCmd == "5 save slot1\n", "gx.cmd format")
+try! "enabled=1\npaused=1\nlast=slot1\nslots=quick,slot1\nrewind_frames=4\nrewind_bytes=1024\nrewind_span_ms=4000\ncapture_us=120\n"
+    .write(toFile: gxTmp + "/gx.state", atomically: true, encoding: .utf8)
+let gxParsed = VpodGamingCommand.readState(from: gxTmp)!
+check(gxParsed.enabled && gxParsed.paused && gxParsed.last == "slot1" && gxParsed.slots == ["quick", "slot1"], "gx.state fields")
+check(gxParsed.summary == "Paused · 4s rewind", "gx.state summary")
+
+// 6c. 5-field install progress parsing, formatting, and rolling ETA
+let p2 = VpodInstallProgressSnapshot.parse("40\tINSTALLING\n")!
+check(p2.percent == 40 && p2.phase == "INSTALLING" && p2.bytesDone == -1 && p2.bytesText.isEmpty && p2.etaText.isEmpty, "2-field progress")
+let p5 = VpodInstallProgressSnapshot.parse("42\tDOWNLOADING\t12897485\t36909875\t161\n")!
+check(p5.percent == 42 && p5.bytesText == "12.3 MB of 35.2 MB" && p5.etaText == "2:41 remaining", "5-field progress formatting")
+check(p5.detailText == "12.3 MB of 35.2 MB · 2:41 remaining", "progress detail text")
+check(VpodInstallProgressSnapshot.parse("120\tBAD") == nil, "reject out-of-range percent")
+let tracker = VpodDownloadProgressTracker(totalBytes: 1000)
+let t0 = tracker.update(bytesDone: 0, at: 0.0)
+let t1 = tracker.update(bytesDone: 500, at: 2.0)
+check(t0.percent == 5 && t1.percent == 30 && t1.etaSeconds == 2, "rolling ETA tracker (\(t1.percent)%, \(t1.etaSeconds)s)")
+let t2 = tracker.update(bytesDone: 1000, at: 4.0)
+check(t2.percent == 55 && t2.etaSeconds == 0, "rolling ETA completes at 55%")
+
 // 7. In-process C bridge round-trip (folder drive mode, performance, stub vpod_runner_main)
 let tmpDir = CommandLine.arguments[1]
 let bodyPath = tmpDir + "/reprise.bin"
@@ -439,16 +479,21 @@ let rcStart1: Int32 = bodyPath.withCString { cBody in
         fwPath.withCString { cFw in
             runTmp.withCString { cTmp in
                 "performance".withCString { cMode in
-                    var cfg = vpod_ios_config_t(
-                        body_path: cBody,
-                        drive_path: cDrive,
-                        firmware_part_path: cFw,
-                        tmp_dir: cTmp,
-                        emu_mode: cMode,
-                        is_folder_drive: 1,
-                        jit_entitled: 0
-                    )
-                    return vpod_ios_start(&cfg)
+                    "classic".withCString { cGame in
+                        var cfg = vpod_ios_config_t(
+                            body_path: cBody,
+                            drive_path: cDrive,
+                            firmware_part_path: cFw,
+                            tmp_dir: cTmp,
+                            emu_mode: cMode,
+                            is_folder_drive: 1,
+                            jit_entitled: 0,
+                            gaming_extras: 1,
+                            gaming_dir: cDrive,
+                            gaming_game: cGame
+                        )
+                        return vpod_ios_start(&cfg)
+                    }
                 }
             }
         }
@@ -507,7 +552,10 @@ let rcStart2: Int32 = bodyPath.withCString { cBody in
                     tmp_dir: cTmp,
                     emu_mode: cMode,
                     is_folder_drive: 0,
-                    jit_entitled: 0
+                    jit_entitled: 0,
+                    gaming_extras: 0,
+                    gaming_dir: nil,
+                    gaming_game: nil
                 )
                 return vpod_ios_start(&cfg)
             }
@@ -526,6 +574,8 @@ EOF
 swiftc -warnings-as-errors \
     -import-objc-header "$SRC/VpodRunnerBridge.h" \
     "$SRC/VpodInput.swift" \
+    "$SRC/VpodGamingExtras.swift" \
+    "$SRC/VpodInstallProgress.swift" \
     "$SRC/VpodTouchWheel.swift" \
     "$SRC/VpodWheelArt.swift" \
     "$SRC/VpodMediaSession.swift" \

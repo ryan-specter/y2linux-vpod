@@ -339,6 +339,20 @@ int vpod_ios_start(const vpod_ios_config_t *cfg) {
         setenv("VPOD_NO_JIT", "1", 1);
     }
 
+    if (cfg->gaming_extras && cfg->gaming_dir && *cfg->gaming_dir) {
+        setenv("VPOD_GAMING_EXTRAS", "1", 1);
+        setenv("VPOD_GAMING_DIR", cfg->gaming_dir, 1);
+        setenv("VPOD_GAMING_GAME", (cfg->gaming_game && *cfg->gaming_game) ? cfg->gaming_game : "classic", 1);
+        setenv("VPOD_REWIND_INTERVAL_MS", "1000", 0);
+        setenv("VPOD_REWIND_MB", "48", 0);
+    } else {
+        unsetenv("VPOD_GAMING_EXTRAS");
+        unsetenv("VPOD_GAMING_DIR");
+        unsetenv("VPOD_GAMING_GAME");
+        unsetenv("VPOD_REWIND_INTERVAL_MS");
+        unsetenv("VPOD_REWIND_MB");
+    }
+
     if (cfg->is_folder_drive) {
         setenv("VDISK", g_drive, 1);
         setenv("VDISK_SECTOR_SIZE", "4096", 1);

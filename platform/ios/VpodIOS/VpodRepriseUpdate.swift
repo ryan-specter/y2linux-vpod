@@ -22,10 +22,12 @@ enum VpodRepriseUpdater {
     static let maxDownload = 128 << 20
     static let maxBlob = 32 << 20
 
-    static func update(drive: URL, firmwareDir: URL, osos: URL?) throws -> String {
+    static func update(drive: URL, firmwareDir: URL, osos: URL?,
+                       onProgress: ((VpodInstallProgressSnapshot) -> Void)? = nil) throws -> String {
         #if VPOD_STORE_BUILD
         throw GetMoreError("Online updates are off in this build. Use Developer > Install Firmware Files to add firmware.")
         #else
+        _ = try? VpodStorage.backupRockboxForks(drive)
         let releaseData = try fetch(api, timeout: 30)
         guard let release = try JSONSerialization.jsonObject(with: releaseData) as? [String: Any],
               let tag = release["tag_name"] as? String, !tag.isEmpty,
@@ -41,7 +43,7 @@ enum VpodRepriseUpdater {
         guard let zipURL = urls["repriseos-classic.zip"], let sumsURL = urls["SHA256SUMS"] else {
             throw GetMoreError("The latest RepriseOS release has no extension bundle.")
         }
-        let zipData = try fetch(zipURL, timeout: 120)
+        let zipData = try fetch(zipURL, timeout: 120, onProgress: onProgress)
         guard zipData.count <= maxDownload else { throw GetMoreError("The RepriseOS bundle is too large.") }
         let sumsText = String(decoding: try fetch(sumsURL, timeout: 30), as: UTF8.self)
         var sums: [String: String] = [:]
@@ -155,7 +157,7 @@ enum VpodRepriseUpdater {
             bodyUpdated = true
             bodyNote = ", OS body updated"
         } else if let bodyURL = urls["reprise.bin"] {
-            let body = try fetch(bodyURL, timeout: 120)
+            let body = try fetch(bodyURL, timeout: 120, onProgress: onProgress)
             let want = sums["reprise.bin"] ?? ""
             guard body.count > 64, want.count != 64 || GetMoreInstaller.sha256Hex(body) == want else {
                 throw GetMoreError("The RepriseOS body failed its checksum.")
@@ -205,7 +207,8 @@ enum VpodRepriseUpdater {
         #endif
     }
 
-    private static func fetch(_ urlString: String, timeout: TimeInterval) throws -> Data {
+    private static func fetch(_ urlString: String, timeout: TimeInterval,
+                              onProgress: ((VpodInstallProgressSnapshot) -> Void)? = nil) throws -> Data {
         guard let url = URL(string: urlString), let host = url.host?.lowercased(),
               allowedHosts.contains(host) else {
             throw GetMoreError("No trusted download address.")
@@ -213,16 +216,9 @@ enum VpodRepriseUpdater {
         var req = URLRequest(url: url)
         req.timeoutInterval = timeout
         req.setValue("vPod-iOS/1.0", forHTTPHeaderField: "User-Agent")
-        let sem = DispatchSemaphore(value: 0)
-        var data: Data?
-        var status = 0
-        URLSession.shared.dataTask(with: req) { d, resp, _ in
-            if let http = resp as? HTTPURLResponse { status = http.statusCode }
-            data = d
-            sem.signal()
-        }.resume()
-        guard sem.wait(timeout: .now() + timeout + 10) == .success, status >= 200, status < 300,
-              let data else {
+        let (fetched, status) = VpodStreamingDownload.fetch(request: req, maxBytes: maxDownload,
+                                                            timeout: timeout, onProgress: onProgress)
+        guard status >= 200, status < 300, let data = fetched else {
             throw GetMoreError("Download failed. Check the network connection.")
         }
         return data

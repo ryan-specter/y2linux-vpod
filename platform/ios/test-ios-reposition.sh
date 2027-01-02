@@ -115,31 +115,68 @@ w.ended(1, time: 31)
 check(take().hasSuffix("&"), "free-scroll lifts with &")
 
 // Re-place 0.3 s later on the opposite side of the remembered wheel.
+// The 180 degree landing sweeps in equal steps of at most 45 degrees at 20 ms
+// cadence so the guest driver treats it as scrolling instead of a re-anchor.
 let landPoint = rest.point(angle: liftAngle + 180, radius: 50)
 w.began([(1, landPoint)], time: 31.3)
-let landedOut = take()
-check(landedOut.hasPrefix("@"), "re-placement emits landed @xx (got \(landedOut))")
-let landedPad = pads(landedOut).first ?? -1
+var landedOut = take()
+check(landedOut.hasPrefix("@"), "re-placement emits initial swept @xx (got \(landedOut))")
+check(w.hasPendingEdges, "180 degree landing queues remaining sweep steps")
+var sweepStep = 0
+while w.hasPendingEdges && sweepStep < 10 {
+    sweepStep += 1
+    w.tick(time: 31.3 + Double(sweepStep) * VpodTouchWheel.landSweepInterval)
+    landedOut += take()
+}
+check(!w.hasPendingEdges, "sweep queue drains cleanly")
+let sweepPads = pads(landedOut)
+check(sweepPads.count >= 4, "180 degree landing emits >= 4 swept steps (got \(sweepPads.count))")
+let landedPad = sweepPads.last ?? -1
 let expectedAngle = VpodWheelReposition.wrap360(liftAngle + 180)
 let expectedRaw = Int((expectedAngle / VpodTouchWheel.stepDegrees).rounded()) % 96
 let expectedPad = VpodWheelGeometry.wirePos(raw96: expectedRaw)
 check(landedPad == expectedPad,
-      "re-placement lands across remembered wheel (got \(landedPad), want \(expectedPad))")
+      "re-placement sweeps to across remembered wheel (got \(landedPad), want \(expectedPad))")
 near(VpodWheelReposition.wrap180(w.freeScrollPhaseDeg - expectedAngle), 0, 0.01,
      "landed phase matches remembered wheel angle")
 
+// Check sweep helper cap: every step <= 45 degrees.
+let steps180 = VpodTouchWheel.landSweepSteps(deltaDeg: 180)
+check(steps180.count == 4 && steps180.allSatisfy { abs($0) <= VpodTouchWheel.landSweepMaxDeg + 0.001 },
+      "landSweepSteps caps each step at 45 degrees")
+
 // First movement after re-placement continues relative to the landed phase.
 let movedPoint = rest.point(angle: liftAngle + 210, radius: 50)
-w.moved(1, to: movedPoint, time: 31.35)
+w.moved(1, to: movedPoint, time: 31.42)
 check(!take().isEmpty, "rotation after landing emits wheel steps")
 near(w.freeScrollPhaseDeg, VpodWheelReposition.wrap360(liftAngle + 210), 0.01,
      "continued rotation is relative to the landed phase")
 w.ended(1, time: 31.5)
 check(take().hasSuffix("&"), "landed free-scroll lifts with &")
 
+// 3b. Drifted phase: land(newPoint:) re-anchors absolutely to phaseDeg, never
+// double-counting liftAngleDeg, and lifting mid-sweep restores target phase.
+var drifted = VpodWheelReposition()
+drifted.remember(geometry: rest, liftAngleDeg: 10)
+drifted.setPhase(100)
+let targetAbs = drifted.land(newPoint: rest.point(angle: 190, radius: 50))
+check(targetAbs != nil, "drifted landing produces angle")
+near(VpodWheelReposition.wrap180(drifted.phaseDeg - 190), 0, 0.01,
+     "drifted landing re-anchors to absolute wheel angle (190)")
+
+let cancelLand = rest.point(angle: liftAngle + 120, radius: 50)
+w.began([(1, cancelLand)], time: 31.7)
+_ = take()
+check(w.hasPendingLandSweep, "mid-sweep landing starts pending queue")
+w.ended(1, time: 31.705)
+_ = take()
+check(!w.hasPendingLandSweep, "lift cancels remaining landing sweep queue")
+near(VpodWheelReposition.wrap180(w.freeScrollPhaseDeg - VpodWheelReposition.wrap360(liftAngle + 120)), 0, 0.01,
+     "lift mid-sweep restores target phase")
+
 // 4. Past the window, idle reset starts fresh at the touch's own angle.
 let freshPoint = rest.point(angle: 0, radius: 50)
-w.began([(1, freshPoint)], time: 33.2)
+w.began([(1, freshPoint)], time: 33.5)
 let freshOut = take()
 check(freshOut.hasPrefix("@00"),
       "idle reset starts fresh at finger angle 0 (got \(freshOut))")

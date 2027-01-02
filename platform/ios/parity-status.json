@@ -1,0 +1,59 @@
+{
+  "schema": "org.vpod.parity-status/v1",
+  "host": "ios",
+  "host_label": "iOS (iPhone / iPad / iPhone Duo)",
+  "updated": "2027-01-02",
+  "branch": "platform/ios",
+  "contract": "docs/PARITY-CONTRACT.md",
+  "owns": [
+    "platform/ios/VpodIOS/*",
+    "platform/ios/test-*",
+    "platform/ios/build.sh",
+    "platform/ios/Info.plist",
+    "platform/ios/README.md",
+    "platform/ios/parity-status.json"
+  ],
+  "bespoke_ui": "UIKit host targeting iOS 15+ (iPhone, iPad, iPhone Duo reserved regions & vertical bar): drawn click wheel with Force Touch 5-button pressure and multitouch fallback, floating free-scroll wheel with swept absolute reposition landing, Controls menu, EventKit calendars, and App Sandbox Documents/Drive.",
+  "tests": [
+    "sh platform/ios/test-ios-model.sh",
+    "sh platform/ios/test-ios-reposition.sh",
+    "sh platform/ios/test-storage.sh",
+    "sh platform/ios/test-battery.sh",
+    "sh platform/ios/test-notices.sh",
+    "sh platform/ios/test-ios-boot.sh"
+  ],
+  "summary": {
+    "implemented": 22,
+    "missing": 1,
+    "partial": 2,
+    "excluded-by-hardware": 1
+  },
+  "capabilities": [
+    { "id": "C01", "label": "Boot to guest frames", "status": "implemented", "reason": "In-process bridge decodes IPF1 RGB565 frames; test-ios-boot.sh verifies RepriseOS, stock and Rockbox.", "evidence": "platform/ios/VpodIOS/VpodRunnerBridge.c; test-ios-boot.sh" },
+    { "id": "C02", "label": "Click-wheel input (scroll + 5 buttons)", "status": "implemented", "reason": "VpodTouchWheel supports stepped/absolute/relative scroll, 5 independent Force Touch buttons, multitouch chords, ring latch through Select, and swept free-scroll reposition.", "evidence": "platform/ios/VpodIOS/VpodTouchWheel.swift; test-ios-model.sh; test-ios-reposition.sh" },
+    { "id": "C03", "label": "Performance / Accurate emulation mode", "status": "implemented", "reason": "Controls > Emulation switches VPOD_EMU_MODE and VPOD_CLASSIC_RAM_MB (96/64).", "evidence": "platform/ios/VpodIOS/VpodApp.swift; VpodRunnerBridge.c" },
+    { "id": "C04", "label": "Hold switch", "status": "implemented", "reason": "HOLD pill sends L/U, cancels active touches, and disables wheel input.", "evidence": "platform/ios/VpodIOS/VpodApp.swift (toggleHold)" },
+    { "id": "C05", "label": "High frame rate (fps gate)", "status": "missing", "reason": "iOS simulators are prohibited on this Mac; no live fps-gate measurement yet.", "evidence": "tools/parity/checks/fps-gate.sh" },
+    { "id": "C06", "label": "Save states", "status": "implemented", "reason": "Gaming Extras Quick Save/Load and Slots 1-3 write atomic gx.cmd and read gx.state; bridge exports VPOD_GAMING_EXTRAS/DIR/GAME.", "evidence": "platform/ios/VpodIOS/VpodGamingExtras.swift; VpodRunnerBridge.c; test-ios-model.sh" },
+    { "id": "C07", "label": "Pause", "status": "implemented", "reason": "Gaming Extras Pause/Resume sends pause/resume via gx.cmd.", "evidence": "platform/ios/VpodIOS/VpodApp.swift; VpodGamingExtras.swift" },
+    { "id": "C08", "label": "Rewind", "status": "implemented", "reason": "Gaming Extras Rewind toggle and Step Back/Forward send rewind on/off/back/fwd via gx.cmd with VPOD_REWIND_INTERVAL_MS=1000 and VPOD_REWIND_MB=48.", "evidence": "platform/ios/VpodIOS/VpodApp.swift; VpodRunnerBridge.c" },
+    { "id": "C09", "label": "Gaming Extras toggle", "status": "implemented", "reason": "Persisted toggle defaults ON in VPOD_PLAY and OFF in regular vPod.", "evidence": "platform/ios/VpodIOS/VpodGamingExtras.swift; test-ios-model.sh" },
+    { "id": "C10", "label": "Get More combined catalog", "status": "implemented", "reason": "Combined RepriseOS homebrew + click-wheel catalog with nested-zip unwrap and Install from File fallback.", "evidence": "platform/ios/VpodIOS/VpodGetMore.swift" },
+    { "id": "C11", "label": "RepriseOS homebrew catalog updates", "status": "implemented", "reason": "VpodRepriseUpdater downloads, checks checksums, assembles reprise.bin in-process, and updates extensions.", "evidence": "platform/ios/VpodIOS/VpodRepriseUpdate.swift" },
+    { "id": "C12", "label": "Downloads and install progress", "status": "implemented", "reason": "VpodStreamingDownload streams downloads with rolling 3 s ETA, percent, and bytes across Get More, Play catalog, and RepriseOS update.", "evidence": "platform/ios/VpodIOS/VpodInstallProgress.swift; test-ios-model.sh" },
+    { "id": "C13", "label": "vPod Play shelf", "status": "implemented", "reason": "VPOD_PLAY shelf lists installed games with artwork/metadata and combined Add Games catalog.", "evidence": "platform/ios/VpodIOS/VpodPlay.swift" },
+    { "id": "C14", "label": "vPod Play no-GUI launch + exit to menu", "status": "implemented", "reason": "Handles FRAMEOUT_EVENT_GAME_LIFE (kind 7): veils guest LCD until game active or Expose Full Firmware enabled, auto-opens shelf on exit, relabels Restart to Change game.", "evidence": "platform/ios/VpodIOS/VpodApp.swift" },
+    { "id": "C15", "label": "USB-debug default ON in Play", "status": "implemented", "reason": "stageLaunch seeds exact 6-byte usb-debug settings (0003 on, 0002 off).", "evidence": "platform/ios/VpodIOS/VpodPlay.swift (seedUsbDebug)" },
+    { "id": "C16", "label": "Store-variant rules", "status": "implemented", "reason": "VPOD_STORE_BUILD defaults to Rockbox, hides Apple-owned games, renames Doom to Freedoom, and limits Play catalog to homebrew.", "evidence": "platform/ios/VpodIOS/VpodSession.swift; VpodPlay.swift; VpodGetMore.swift" },
+    { "id": "C17", "label": "Now Playing / media keys", "status": "implemented", "reason": "MPNowPlaying and MPRemoteCommand map to Mikey key bytes.", "evidence": "platform/ios/VpodIOS/VpodMediaSession.swift" },
+    { "id": "C18", "label": "Volume", "status": "partial", "reason": "AVAudioEngine plays guest-scaled S16LE PCM; hardware volume buttons keep system behavior.", "evidence": "platform/ios/VpodIOS/VpodSession.swift" },
+    { "id": "C19", "label": "Idle screen", "status": "implemented", "reason": "isIdleTimerDisabled kept true while guest runs so guest idle frame renders cleanly.", "evidence": "platform/ios/VpodIOS/VpodApp.swift" },
+    { "id": "C20", "label": "Storage location", "status": "implemented", "reason": "Documents/Drive sandbox folder with first-run keep-or-fresh choice and drive-loss alert.", "evidence": "platform/ios/VpodIOS/VpodStorage.swift; test-storage.sh" },
+    { "id": "C21", "label": "Battery passthrough", "status": "implemented", "reason": "UIDevice battery state feeds PODIUM_POWER_JSON.", "evidence": "platform/ios/VpodIOS/VpodBattery.swift; test-battery.sh" },
+    { "id": "C22", "label": "Self-update", "status": "implemented", "reason": "In-process reprise-assemble.c updates reprise.bin and extensions with backup.", "evidence": "platform/ios/VpodIOS/VpodRepriseUpdate.swift" },
+    { "id": "C23", "label": "Fork backups", "status": "implemented", "reason": "VpodStorage.backupRockboxForks saves .rockbox/.podbox/.rockpod under .vpod-store/backups/<stamp>/ with backup.json before startFresh, installs, and updates.", "evidence": "platform/ios/VpodIOS/VpodStorage.swift; test-storage.sh" },
+    { "id": "C24", "label": "USB import / USB role", "status": "partial", "reason": "Documents/Import folder and Music library import work; raw USB gadget role is unavailable in the iOS sandbox.", "evidence": "platform/ios/VpodIOS/VpodSession.swift" },
+    { "id": "C25", "label": "Trackpad wheel + haptics (macOS)", "status": "excluded-by-hardware", "reason": "iOS uses touch wheel input (C26).", "evidence": "docs/PARITY-CONTRACT.md" },
+    { "id": "C26", "label": "Touch wheel (Android/iOS)", "status": "implemented", "reason": "Fixed and floating capacitive touch wheel with Core Haptics guest-piezo ticks.", "evidence": "platform/ios/VpodIOS/VpodTouchWheel.swift; VpodHaptics.swift" }
+  ]
+}
