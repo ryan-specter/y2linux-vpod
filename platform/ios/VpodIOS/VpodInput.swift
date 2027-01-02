@@ -51,7 +51,13 @@ public enum VpodBuildFlavour: Int {
     case storeCompliant = 1
 
     public var displayName: String { self == .storeCompliant ? "vPod — Digital Audio Player" : "vPod" }
-    public var defaultSystem: VpodGuestSystem { self == .storeCompliant ? .rockbox : .repriseOS }
+    public var defaultSystem: VpodGuestSystem {
+        #if VPOD_PLAY
+        return .repriseOS
+        #else
+        return self == .storeCompliant ? .rockbox : .repriseOS
+        #endif
+    }
     public var bundlesProprietaryFirmware: Bool { self == .sideload }
 
     public static func fromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.environment) -> VpodBuildFlavour {
@@ -561,15 +567,22 @@ public final class VpodInput {
         self.mode = mode
         self.isPhone = isPhone
         let chosen = system ?? flavour.defaultSystem
+        #if VPOD_PLAY
+        self.system = chosen
+        #else
         if flavour == .storeCompliant && !devUnlocked && chosen.isProprietaryApple {
             self.system = .rockbox
         } else {
             self.system = chosen
         }
+        #endif
         self.backlight = VpodBacklightState.evaluate(guestLevel: 32, isPhone: isPhone)
     }
 
     public var availableSystems: [VpodGuestSystem] {
+        #if VPOD_PLAY
+        if flavour == .storeCompliant { return [.repriseOS] }
+        #endif
         // One iPod Classic entry (RepriseOS-powered); the stock firmware is
         // reachable only through the RepriseOS toggle, never as its own row.
         let base = (flavour == .sideload || devUnlocked)

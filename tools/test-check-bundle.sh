@@ -50,6 +50,7 @@ make_store() {
     mv "$f/platform/macos/.build/games-reprise/doom.zip" \
        "$f/platform/macos/.build/games-reprise/freedoom.zip"
     cp "$root/tools/store-copy.json" "$f/store-copy.json"
+    printf '{"games": [{"id": "2048"}, {"id": "freedoom"}, {"id": "rockbox-solitaire"}]}\n' > "$f/homebrew.json"
     cat > "$d/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -110,6 +111,19 @@ for need in ("rockbox", "rockbox-forks", "store-copy", "reprise-body", "stock-os
     assert need in ids, (need, ids)
 PY
 ok "store bundle passes with the full payload set and boots Rockbox by default"
+
+# vPod Play store: RepriseOS by default (homebrew games are the product), so
+# its store copy is the Play copy and the homebrew catalogue is bundled.
+"$root/tools/vpod-store-copy" --flavour vpod-play > "$tmp/store/Clean.app/Contents/Resources/vpod/store-copy.json"
+echo '{"entries": [{"id": "2048", "name": "2048"}]}' > "$tmp/store/Clean.app/Contents/Resources/vpod/platform/macos/.build/games-homebrew.json"
+"$check" --target macos --variant appstore --flavour vpod-play --path "$tmp/store/Clean.app" --json > "$tmp/j" ||
+    { cat "$tmp/j"; fail "vPod Play store bundle was rejected"; }
+python3 - "$tmp/j" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["ok"] and r["class"] == "store-play" and r["default_guest"] == "RepriseOS", r
+PY
+ok "vPod Play store bundle is store-play with RepriseOS default"
 
 # A store build without Rockbox is refused: Rockbox is the default guest.
 make_store "$tmp/store/NoRb.app"
@@ -199,6 +213,77 @@ if "$check" --target android --variant play --path "$tmp/play-catalog.apk" > "$t
 fi
 ok "Play Store apk shipping the click-wheel catalog is refused"
 
+# App Store variants are strictly Apple-free (iPod, Apple, osos, 2.0.5); a
+# Play Store apk may name them, so the same term is only a warning there.
+make_store "$tmp/store/AppleNamed.app"
+python3 - "$tmp/store/AppleNamed.app/Contents/Info.plist" <<'PY'
+import sys
+p = sys.argv[1]
+text = open(p).read().replace("vPod uses", "Apple iPod Classic uses")
+open(p, "w").write(text)
+PY
+if "$check" --target ios --variant appstore --path "$tmp/store/AppleNamed.app" > "$tmp/out" 2>&1; then
+    fail "iOS appstore bundle mentioning Apple/iPod was accepted"
+fi
+if "$check" --target macos --variant appstore --path "$tmp/store/AppleNamed.app" > "$tmp/out" 2>&1; then
+    fail "macOS appstore bundle mentioning Apple/iPod was accepted"
+fi
+ok "appstore variants mentioning Apple or iPod are refused"
+
+python3 - "$tmp/play.apk" "$tmp/play-soft.apk" <<'PY'
+import sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(src) as zi, zipfile.ZipFile(dst, "w") as zo:
+    for info in zi.infolist():
+        data = zi.read(info)
+        if info.filename == "AndroidManifest.xml":
+            data = b"<manifest><application android:label=\"iPod Classic\"/></manifest>"
+        zo.writestr(info, data)
+PY
+"$check" --target android --variant play --path "$tmp/play-soft.apk" > "$tmp/out" 2>&1 ||
+    { cat "$tmp/out"; fail "Play apk naming the iPod was rejected (it should only warn)"; }
+grep -q 'WARN' "$tmp/out" || { cat "$tmp/out"; fail "Play apk naming the iPod produced no warning"; }
+ok "Play Store apk naming the iPod passes with a warning"
+
+# An Alpine apk is a gzip tar (three concatenated gzip members), not a zip:
+# the checker must detect the format by content and read every member.
+python3 - "$tmp/alpine.apk" <<'PY2'
+import gzip, io, sys, tarfile
+out = sys.argv[1]
+def member(files):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for name, data in files.items():
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+    return gzip.compress(buf.getvalue())
+control = member({"\.SIGN.RSA.vpod": b"S" * 200, ".PKGINFO": b"pkgname = vpod\n"})
+data = {"usr/bin/vpod": b"V" * 600000,
+        "usr/share/vpod/reprise.bin": b"R" * 1200000,
+        "usr/share/vpod/osos.bin": b"O" * 1200000,
+        "usr/share/vpod/rockbox.bin": b"R" * 600000,
+        "usr/share/vpod/rockpod.bin": b"R" * 600000,
+        "usr/share/vpod/podbox.bin": b"R" * 600000,
+        "usr/share/vpod/catalog-clickwheel.tsv": b"clickwheel\tgame\t1\n" * 60,
+        "usr/share/vpod/Preferences.seed": b"P" * 100}
+for i in range(12):
+    data["usr/share/vpod/extensions/e%d.rvx" % i] = b"x" * 2000
+for g in ("2048", "bounce", "dice", "doom", "gravity-defied", "invadrox", "spacerocks"):
+    data["usr/share/vpod/games-reprise/%s.zip" % g] = b"z" * 2000
+with open(out, "wb") as f:
+    f.write(control)
+    f.write(member(data))
+PY2
+"$check" --target alpine-armv7 --variant direct --path "$tmp/alpine.apk" --json > "$tmp/j" ||
+    { cat "$tmp/j"; fail "Alpine multi-member apk was rejected"; }
+python3 - "$tmp/j" <<'PY2'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["ok"] and r["class"] == "self-installed", r
+PY2
+ok "Alpine multi-member apk is read by content and passes"
+
 # iOS: the App Store variant is a store build; AltStore and jailbreak
 # sideloads are self-installed builds.
 make_store "$tmp/ios/Store.app"
@@ -242,6 +327,17 @@ if "$check" --target macos --variant direct --path "$tmp/direct/NoGames.app" > "
 fi
 grep -q 'homebrew-games' "$tmp/out" || { cat "$tmp/out"; fail "missing preinstalled games were not named"; }
 ok "direct bundle without the preinstalled homebrew games is refused"
+
+# vPod Play store: boots RepriseOS, so its store copy names RepriseOS as the
+# default guest and it carries the homebrew catalogue.
+make_store "$tmp/playstore/Rb.app"
+R="$tmp/playstore/Rb.app/Contents/Resources/vpod"
+echo '{"entries": [{"id": "2048", "name": "2048"}]}' > "$R/platform/macos/.build/games-homebrew.json"
+if "$check" --target macos --variant appstore --flavour vpod-play --path "$tmp/playstore/Rb.app" > "$tmp/out" 2>&1; then
+    fail "vPod Play store bundle naming Rockbox as the default guest was accepted"
+fi
+grep -q 'store-copy-default-guest' "$tmp/out" || { cat "$tmp/out"; fail "Rockbox default in vPod Play store was not named"; }
+ok "vPod Play store bundle that still boots Rockbox is refused"
 
 # Unknown variant is a usage error (exit 2), not a silent pass.
 set +e
