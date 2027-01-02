@@ -12,6 +12,7 @@ Supported verbs (matching the guest extension protocol in s5l8702.c):
   --stage KIND ID     Download/stage an item into $VPOD_DATA_DIR/staged/
   --remove KIND ID    Stage removal of an installed item
   --update-all        Stage updates for installed extensions with newer versions
+  --refresh-catalog   Re-fetch the online catalogs now (new RepriseOS homebrew games)
   --inspect-file PATH Check a local zip/.ipg game bundle; print ok kind id name
   --install-file PATH Stage a local zip/.ipg game bundle for --apply
   --pending           Print staged actions: id, kind, action, name (no network)
@@ -384,7 +385,7 @@ def _local_path(url: str) -> Path | None:
     return None
 
 
-def _clickwheel_items() -> list[dict]:
+def _clickwheel_items(timeout: int = 8) -> list[dict]:
     """Click-wheel store games from the catalog-clickwheel.tsv the Y2 uses."""
     text = None
     if CLICKWHEEL_CACHE.is_file() and time.time() - CLICKWHEEL_CACHE.stat().st_mtime < CACHE_TTL_S:
@@ -393,7 +394,7 @@ def _clickwheel_items() -> list[dict]:
         except Exception:
             text = None
     if text is None:
-        text = _read_text(CLICKWHEEL_CATALOG)
+        text = _read_text(CLICKWHEEL_CATALOG, timeout=timeout)
         if text is not None:
             try:
                 CLICKWHEEL_CACHE.parent.mkdir(parents=True, exist_ok=True)
@@ -442,28 +443,42 @@ def _clickwheel_items() -> list[dict]:
     return out
 
 
-def load_catalog(force_refresh: bool = False) -> list[dict]:
-    """Load merged online + bundled catalog, caching for CACHE_TTL_S seconds."""
+def load_catalog(force_refresh: bool = False, timeout: int = 8) -> list[dict]:
+    """Load merged online + bundled catalog, caching for CACHE_TTL_S seconds.
+
+    A source that cannot be reached keeps its previously cached rows, so a
+    refresh while offline never empties the Games list."""
     ensure_dirs()
-    if not force_refresh and CACHE_FILE.is_file():
-        age = time.time() - CACHE_FILE.stat().st_mtime
-        if age < CACHE_TTL_S:
-            try:
-                return json.loads(CACHE_FILE.read_text())
-            except Exception:
-                pass
+    cached: list[dict] = []
+    if CACHE_FILE.is_file():
+        if not force_refresh:
+            age = time.time() - CACHE_FILE.stat().st_mtime
+            if age < CACHE_TTL_S:
+                try:
+                    return json.loads(CACHE_FILE.read_text())
+                except Exception:
+                    pass
+        try:
+            cached = json.loads(CACHE_FILE.read_text())
+        except Exception:
+            cached = []
 
     by_id: dict[tuple[str, str], dict] = {}
     for item in local_seed_catalog():
         by_id[(item["kind"], item["id"])] = item
 
+    ext_ok = hb_ok = False
     for url, kind, base in (
         (REPRISE_EXT_CATALOG, "extension", EXT_CATALOG_BASE),
         (REPRISE_HB_CATALOG, "game", REPRISE_HB_CATALOG),
         (OWN_CATALOG, "extension", OWN_PACKAGES + "/"),
     ):
-        raw = fetch_json(url)
+        raw = fetch_json(url, timeout=timeout)
         if raw is not None:
+            if kind == "game":
+                hb_ok = True
+            else:
+                ext_ok = True
             for item in normalize_catalog_entries(raw, kind, base):
                 # A live RepriseOS entry carries the current version/URL; keep
                 # the bundled local seed only when the live row has no URL.
@@ -472,8 +487,16 @@ def load_catalog(force_refresh: bool = False) -> list[dict]:
                 if old is not None and old.get("local_file") and not item.get("url"):
                     item["local_file"] = old["local_file"]
                 by_id[key] = item
+    if not hb_ok:
+        for item in cached:
+            if item.get("kind") in ("game", "app"):
+                by_id.setdefault((item["kind"], item["id"]), item)
+    if not ext_ok:
+        for item in cached:
+            if item.get("kind") == "extension":
+                by_id.setdefault((item["kind"], item["id"]), item)
 
-    for item in _clickwheel_items():
+    for item in _clickwheel_items(timeout=timeout):
         by_id[(item["kind"], item["id"])] = item
 
     merged = sorted(by_id.values(), key=lambda x: (x["kind"], x["name"].lower()))
@@ -1293,6 +1316,15 @@ def cmd_install_firmware(source: str) -> int:
     return 0
 
 
+def cmd_refresh_catalog() -> int:
+    """Re-fetch the online catalogs now so the next --list shows newly listed
+    RepriseOS homebrew games. Short timeout; offline keeps the cached rows."""
+    ensure_dirs()
+    load_catalog(force_refresh=True, timeout=3)
+    print("ok")
+    return 0
+
+
 def cmd_update_all() -> int:
     """Stage updates for every installed extension that has a newer catalog copy."""
     ensure_dirs()
@@ -1457,10 +1489,10 @@ def cmd_update_reprise(disk_path: str | None = None) -> int:
 
 def main(argv: list[str]) -> int:
     if not argv:
-        print("error\tUsage: vpod-install-ctl --list|--info|--stage|--remove|--update-all|--update-reprise|--play-list|--apply|--inspect-file|--install-file")
+        print("error\tUsage: vpod-install-ctl --list|--info|--stage|--remove|--update-all|--refresh-catalog|--update-reprise|--play-list|--apply|--inspect-file|--install-file")
         return 2
     if os.environ.get("VPOD_STORE_BUILD") == "1" and argv[0] in (
-            "--list", "--info", "--stage", "--update-all", "--update-reprise"):
+            "--list", "--info", "--stage", "--update-all", "--refresh-catalog", "--update-reprise"):
         print("error\tOnline catalog downloads are off in a store build. "
               "Use Developer > Install Games… to import a ZIP file.")
         return 1
@@ -1475,6 +1507,8 @@ def main(argv: list[str]) -> int:
         return cmd_remove(argv[1], argv[2])
     if cmd == "--update-all":
         return cmd_update_all()
+    if cmd == "--refresh-catalog":
+        return cmd_refresh_catalog()
     if cmd == "--update-reprise":
         return cmd_update_reprise(argv[1] if len(argv) > 1 else None)
     if cmd == "--play-list":

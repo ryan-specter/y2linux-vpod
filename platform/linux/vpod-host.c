@@ -224,12 +224,20 @@ struct play_game {
     int icon_w, icon_h;
 };
 
-static const struct { const char *kind, *title; } GM_KINDS[4] = {
-    { "clickwheel", "Click-wheel Games" },
-    { "game", "Games" },
+static const struct { const char *kind, *title; } GM_KINDS[3] = {
+    { "games", "Games" },
     { "app", "Apps" },
     { "extension", "Extensions" },
 };
+
+/* Catalog kinds map into the three menu groups: RepriseOS homebrew games and
+ * click-wheel archive games share the one combined Games list. */
+static int gm_group_of(const char *kind) {
+    if (strcmp(kind, "game") == 0 || strcmp(kind, "clickwheel") == 0) return 0;
+    if (strcmp(kind, "app") == 0) return 1;
+    if (strcmp(kind, "extension") == 0) return 2;
+    return -1;
+}
 #define GM_VISIBLE 9
 
 typedef struct {
@@ -321,13 +329,15 @@ typedef struct {
     int            touch_finger;           /* active SDL finger id, -1 none */
     int            action_delay_us;        /* key hold time for taps/clicks */
 
-    /* Get More... overlay: the four catalog groups, then one group's items */
+    /* Get More... overlay: the three catalog groups, then one group's items */
     int            gm_open;
     int            gm_sel;
     int            gm_top;
-    int            gm_kind;      /* -1 = the groups, 0..3 = one group */
+    int            gm_kind;      /* -1 = the groups, 0..2 = one group */
     int            gm_count;     /* rows in the current view */
     int            gm_all_count; /* rows in the loaded catalog */
+    struct gm_row *gm_view[160]; /* rows of the open group, Games sorted by name */
+    int            gm_view_n;
     int            gm_confirm;   /* 1 = the ask is showing; Enter commits */
     char           gm_status[160];
     char           gm_action[16];   /* install | update | remove | file */
@@ -2462,7 +2472,7 @@ static void render_shell(HostState *h) {
                   p->c[P_TEXT], 0);
     }
 
-    /* "+" Get More... menu: the four catalog groups, then one group's items */
+    /* "+" Get More... menu: the three catalog groups, then one group's items */
     if (h->gm_open && !h->gm_busy) {
         VRect card = get_more_rect(h);
         fill_round_rect_grad(h->canvas, card, 10,
@@ -3624,6 +3634,10 @@ static int gm_tool2(HostState *h, const char *verb, const char *a1, const char *
 static int get_more_load(HostState *h) {
     h->gm_all_count = 0;
     get_more_setenv(h);
+    /* Refresh the online catalogs first so newly listed RepriseOS homebrew
+     * games appear without waiting for the cache TTL. Best effort: offline
+     * keeps the cached catalog. */
+    gm_tool2(h, "--refresh-catalog", NULL, NULL, NULL, 0);
     char cmd[1400];
     snprintf(cmd, sizeof cmd, "\"%s\" --list all 2>/dev/null", h->catalog_tool);
     FILE *fp = popen(cmd, "r");
@@ -3634,8 +3648,7 @@ static int get_more_load(HostState *h) {
             char *f[6]; int nf = 0; char *q = line; f[nf++] = q;
             while (*q && nf < 6) { if (*q == '\t') { *q = 0; f[nf++] = q + 1; } q++; }
             if (nf < 6 || !f[0][0] || !f[1][0]) continue;
-            int k = 0; for (; k < 4; k++) if (strcmp(f[0], GM_KINDS[k].kind) == 0) break;
-            if (k == 4) continue;
+            if (gm_group_of(f[0]) < 0) continue;
             if (extension_excluded(f[1])) continue;
             struct gm_row *r = &h->gm_all[h->gm_all_count++];
             snprintf(r->kind, sizeof r->kind, "%s", f[0]);
@@ -3650,47 +3663,50 @@ static int get_more_load(HostState *h) {
     return h->gm_all_count;
 }
 
-static int gm_view_count(const HostState *h) {
-    if (h->gm_kind < 0) return 4;
-    const char *kind = GM_KINDS[h->gm_kind].kind;
-    int n = 0;
-    for (int i = 0; i < h->gm_all_count; i++)
-        if (strcmp(h->gm_all[i].kind, kind) == 0) n++;
-    if (h->gm_kind == 1) n++;   /* Games: Install from File... */
-    return n;
+/* Name order for the combined Games list, case-insensitive. */
+static int gm_ptr_cmp(const void *a, const void *b) {
+    const struct gm_row *ra = *(struct gm_row * const *)a;
+    const struct gm_row *rb = *(struct gm_row * const *)b;
+    int c = strcasecmp(ra->name, rb->name);
+    return c ? c : strcasecmp(ra->kind, rb->kind);
 }
 
-static int gm_view_row(const HostState *h, int idx, struct gm_row *out) {
-    memset(out, 0, sizeof *out);
-    if (h->gm_kind < 0) {
-        if (idx < 0 || idx >= 4) return 0;
-        snprintf(out->kind, sizeof out->kind, "group");
-        snprintf(out->id, sizeof out->id, "%s", GM_KINDS[idx].kind);
-        snprintf(out->name, sizeof out->name, "%s", GM_KINDS[idx].title);
-        return 1;
-    }
-    const char *kind = GM_KINDS[h->gm_kind].kind;
-    int n = 0;
-    for (int i = 0; i < h->gm_all_count; i++) {
-        if (strcmp(h->gm_all[i].kind, kind) != 0) continue;
-        if (n == idx) { *out = h->gm_all[i]; return 1; }
-        n++;
-    }
-    if (h->gm_kind == 1 && idx == n) {
-        snprintf(out->kind, sizeof out->kind, "file");
-        snprintf(out->name, sizeof out->name, "Install from File...");
-        return 1;
-    }
-    return 0;
-}
-
+/* Build the open group's view: its catalog rows, with the Games group a
+ * single combined list (RepriseOS homebrew + click-wheel) sorted by name. */
 static void gm_refresh(HostState *h) {
-    h->gm_count = gm_view_count(h);
+    h->gm_view_n = 0;
+    if (h->gm_kind >= 0) {
+        for (int i = 0; i < h->gm_all_count && h->gm_view_n < GM_MAX_ROWS; i++)
+            if (gm_group_of(h->gm_all[i].kind) == h->gm_kind)
+                h->gm_view[h->gm_view_n++] = &h->gm_all[i];
+        if (h->gm_kind == 0)
+            qsort(h->gm_view, (size_t)h->gm_view_n, sizeof h->gm_view[0], gm_ptr_cmp);
+    }
+    h->gm_count = h->gm_kind < 0 ? 3 : h->gm_view_n + (h->gm_kind == 0 ? 1 : 0);
     if (h->gm_sel >= h->gm_count) h->gm_sel = h->gm_count ? h->gm_count - 1 : 0;
     if (h->gm_sel < 0) h->gm_sel = 0;
     if (h->gm_sel < h->gm_top) h->gm_top = h->gm_sel;
     if (h->gm_sel >= h->gm_top + GM_VISIBLE) h->gm_top = h->gm_sel - GM_VISIBLE + 1;
     if (h->gm_top < 0) h->gm_top = 0;
+}
+
+static int gm_view_row(const HostState *h, int idx, struct gm_row *out) {
+    memset(out, 0, sizeof *out);
+    if (h->gm_kind < 0) {
+        if (idx < 0 || idx >= 3) return 0;
+        snprintf(out->kind, sizeof out->kind, "group");
+        snprintf(out->id, sizeof out->id, "%s", GM_KINDS[idx].kind);
+        snprintf(out->name, sizeof out->name, "%s", GM_KINDS[idx].title);
+        return 1;
+    }
+    if (idx >= 0 && idx < h->gm_view_n) { *out = *h->gm_view[idx]; return 1; }
+    /* Games always ends with Install from File..., the offline fallback too. */
+    if (h->gm_kind == 0 && idx == h->gm_view_n) {
+        snprintf(out->kind, sizeof out->kind, "file");
+        snprintf(out->name, sizeof out->name, "Install from File...");
+        return 1;
+    }
+    return 0;
 }
 
 static void get_more_open(HostState *h) {
@@ -3793,8 +3809,8 @@ static void get_more_activate(HostState *h, int idx) {
     struct gm_row row;
     if (!gm_view_row(h, idx, &row)) return;
     if (strcmp(row.kind, "group") == 0) {
-        int k = 0; for (; k < 4; k++) if (strcmp(row.id, GM_KINDS[k].kind) == 0) break;
-        if (k < 4) get_more_enter_kind(h, k);
+        int k = 0; for (; k < 3; k++) if (strcmp(row.id, GM_KINDS[k].kind) == 0) break;
+        if (k < 3) get_more_enter_kind(h, k);
         return;
     }
     if (strcmp(row.kind, "file") == 0) { get_more_pick_file(h); return; }
@@ -4451,7 +4467,7 @@ static int play_open_add_more(HostState *h) {
     if (h->store_build) {
         /* Store build: manual ZIP import only, no online catalog. */
         h->gm_open = 1;
-        h->gm_kind = 1;
+        h->gm_kind = 0;
         h->gm_sel = 0;
         h->gm_top = 0;
         h->gm_all_count = 0;
@@ -6446,6 +6462,7 @@ static int run_self_test(void) {
                    "  --play-list) printf '22020\\tAsphalt 4\\t1.0\\tGameloft\\t2008-12-02\\tRace your car.\\t\\t/tmp\\n'\n"
                    "                 printf 'demo\\tDemo Game\\t1.2\\tTest Dev\\t2008-01-02\\tPuzzle game.\\t\\t/tmp\\n'; exit 0 ;;\n"
                    "  --update-reprise) echo \"update-reprise\" >> \"$log\"; exit 0 ;;\n"
+                   "  --refresh-catalog) exit 0 ;;\n"
                    "esac\n"
                    "exit 1\n", logp);
         fclose(f);
@@ -6456,22 +6473,28 @@ static int run_self_test(void) {
         layout_toolbar(&g_host);
         host_pointer_down(&g_host, g_host.btn_plus.x + 5, g_host.btn_plus.y + 8, 0);
         if (!g_host.gm_open) return 82;
-        /* The four catalog groups, like the Mac submenus. */
-        if (g_host.gm_kind != -1 || g_host.gm_count != 4) return 83;
+        /* The three catalog groups, like the Mac submenus. */
+        if (g_host.gm_kind != -1 || g_host.gm_count != 3) return 83;
         struct gm_row row;
-        if (!gm_view_row(&g_host, 0, &row) || strcmp(row.name, "Click-wheel Games") != 0) return 84;
+        if (!gm_view_row(&g_host, 0, &row) || strcmp(row.name, "Games") != 0) return 84;
+        if (!gm_view_row(&g_host, 1, &row) || strcmp(row.name, "Apps") != 0) return 149;
+        if (!gm_view_row(&g_host, 2, &row) || strcmp(row.name, "Extensions") != 0) return 150;
         /* Y2-only extensions from the catalog are hidden on this host. */
         if (g_host.gm_all_count != 4) return 86;
         for (int i = 0; i < g_host.gm_all_count; i++)
             if (strcmp(g_host.gm_all[i].id, "wifi") == 0) return 131;
         render_shell(&g_host);
-        /* Games: the RepriseOS homebrew rows plus Install from File... */
-        get_more_activate(&g_host, 1);
-        if (g_host.gm_kind != 1 || g_host.gm_count != 2) return 85;
-        if (!gm_view_row(&g_host, 0, &row) || strcmp(row.id, "demo") != 0) return 132;
-        if (!gm_view_row(&g_host, 1, &row) || strcmp(row.name, "Install from File...") != 0) return 133;
-        /* Choosing an item asks first: nothing is downloaded until Enter. */
+        /* Games: ONE combined list of click-wheel archive rows and RepriseOS
+         * homebrew rows sorted by name, then Install from File... */
         get_more_activate(&g_host, 0);
+        if (g_host.gm_kind != 0 || g_host.gm_count != 3) return 85;
+        if (!gm_view_row(&g_host, 0, &row) || strcmp(row.id, "22020") != 0 ||
+            strcmp(row.kind, "clickwheel") != 0) return 132;
+        if (!gm_view_row(&g_host, 1, &row) || strcmp(row.id, "demo") != 0 ||
+            strcmp(row.kind, "game") != 0) return 148;
+        if (!gm_view_row(&g_host, 2, &row) || strcmp(row.name, "Install from File...") != 0) return 133;
+        /* Choosing an item asks first: nothing is downloaded until Enter. */
+        get_more_activate(&g_host, 1);
         if (!g_host.gm_confirm || !strstr(g_host.gm_status, "Demo Game INSTALL? ENTER: INSTALL & RESTART")) return 109;
         if (read_small_text(logp, cmd, sizeof cmd) > 0 && strstr(cmd, "stage")) return 134;
         get_more_commit(&g_host);
@@ -6484,11 +6507,11 @@ static int run_self_test(void) {
         get_more_activate(&g_host, 0);
         if (!g_host.gm_confirm) return 135;
         get_more_cancel(&g_host);
-        if (g_host.gm_confirm || g_host.gm_status[0] || g_host.gm_kind != 1) return 136;
+        if (g_host.gm_confirm || g_host.gm_status[0] || g_host.gm_kind != 0) return 136;
         /* Extensions: an item with a newer package asks UPDATE, then installs. */
         get_more_back(&g_host);
-        get_more_activate(&g_host, 3);
-        if (g_host.gm_kind != 3 || g_host.gm_count != 1) return 137;
+        get_more_activate(&g_host, 2);
+        if (g_host.gm_kind != 2 || g_host.gm_count != 1) return 137;
         get_more_activate(&g_host, 0);
         if (!strstr(g_host.gm_status, "Equalizer UPDATE? ENTER: UPDATE & RESTART")) return 113;
         get_more_commit(&g_host);
