@@ -346,8 +346,9 @@ the iOS 15 app type-check PASS, `sh build.sh` built `.build/vPod.app`
 Touch iPhone or Apple Pencil (no such device attached; the model tests drive
 the same state machine), the app running in a simulator or phone (the owner's
 rule keeps iOS simulators off this Mac), the live clicker-off gate (the host
-handles `FRAMEOUT_EVENT_CLICKER` kind 8; the iOS runner tree does not emit it
-yet), live Play shelf/launcher/guest gameplay, and a live GitHub download or
+handles `FRAMEOUT_EVENT_CLICKER` kind 8 and the shared runner emits it since
+the VPOD-113 sync; no simulator or phone run of the gate), live Play
+shelf/launcher/guest gameplay, and a live GitHub download or
 assembled RepriseOS body on a device. Automatic return from a game to the
 Play shelf awaits a game-exit event in the iOS runner bridge.
 <!-- status -->
