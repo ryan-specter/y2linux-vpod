@@ -19,6 +19,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 runner="$root/firmware/runner"
 out="${VPOD_WEB_OUT:-$here/build}"
+rm -rf "$out"          # the bundle is regenerated whole: no stale bodies or rvx
 mkdir -p "$out/games" "$out/assets/firmware" "$out/assets/extensions"
 
 # Source list matches platform/macos/build.sh (Classic runner, host build).
@@ -28,15 +29,28 @@ common_flags='-O2 -std=gnu99 -D_FILE_OFFSET_BITS=64 -D"__builtin___clear_cache(a
 # 768 MB linear memory: guest DRAM/IRAM plus the runner and the pv page
 # (guest 0x21000000) all live in one wasm32 memory; no growth so guest
 # pointers stay fixed.
-link_flags='-sINITIAL_MEMORY=805306368 -sALLOW_MEMORY_GROWTH=0 -sMODULARIZE=1 -sEXPORT_NAME=initVpodRunner -sENVIRONMENT=worker -sINVOKE_RUN=0 -sFORCE_FILESYSTEM=1 -lworkerfs.js -sEXPORTED_FUNCTIONS=_main,_malloc,_free,_putenv,_getenv -sEXPORTED_RUNTIME_METHODS=FS,WORKERFS,callMain,FS_createDataFile,ccall,cwrap,UTF8ToString,stringToUTF8,lengthBytesUTF8,HEAPU32'
+link_flags='-sINITIAL_MEMORY=805306368 -sALLOW_MEMORY_GROWTH=0 -sMODULARIZE=1 -sEXPORT_NAME=createVpodRunner -sENVIRONMENT=worker -sINVOKE_RUN=0 -sFORCE_FILESYSTEM=1 -lworkerfs.js -sEXPORTED_FUNCTIONS=_main,_malloc,_free,_putenv,_getenv -sEXPORTED_RUNTIME_METHODS=FS,WORKERFS,callMain,FS_createDataFile,ccall,cwrap,UTF8ToString,stringToUTF8,lengthBytesUTF8,HEAPU32'
 
 echo "vpod-web: compiling the Classic runner to WebAssembly"
 if [ -n "${EMCC:-}" ]; then
     (cd "$runner" && $EMCC $common_flags $sources $link_flags -o "$out/vpod-runner.js")
 else
     docker run --rm -v "$root":/src -w /src/firmware/runner "${EMCC_IMAGE:-emscripten/emsdk:latest}" \
-        sh -c "emcc $common_flags $sources $link_flags -o /src/${out#"$root"/}/vpod-runner.js"
+        sh -c "emcc $sources $common_flags $link_flags -o /src/${out#"$root"/}/vpod-runner.js"
 fi
+
+# WORKERFS nodes answer stat with undefined ino/size; BigInt(undefined)
+# throws right at "vdisk: scanning /media/drive". Coerce the missing
+# fields to zero after the link.
+python3 - "$out/vpod-runner.js" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s2 = re.sub(r"BigInt\(stat\.([a-z_]+)\)", r"BigInt(stat.\1 || 0)", s)
+if s2 != s:
+    open(p, "w").write(s2)
+    print(f"vpod-web: stat shim hardened for WORKERFS nodes ({s2.count('BigInt(stat')} sites)")
+PY
 
 for asset in index.html styles.css app.js worker.js audio-worklet.js; do
     cp "$here/$asset" "$out/$asset"
@@ -47,6 +61,7 @@ done
 # its two forks). ~26 MB total.
 for body in reprise.bin osos.bin rockbox.bin podbox.bin rockpod.bin; do
     src="$root/platform/macos/.build/staged-firmware/$body"
+    [ -f "$src" ] || src="$root/firmware/guest/classic-2.0.5/$body"
     [ -f "$src" ] && cp "$src" "$out/assets/firmware/$body" || true
 done
 
@@ -56,8 +71,9 @@ for rvx in "$root/firmware/guest/classic-2.0.5/extensions/"*.rvx; do
 done
 for ext in play-launcher play-usb-debug; do
     rvx="$root/repriseOS-extensions/extensions/$ext/build/$ext.rvx"
+    [ -f "$rvx" ] || rvx="$root/firmware/guest/classic-2.0.5/extensions/$ext.rvx"
     [ -f "$rvx" ] && cp "$rvx" "$out/assets/extensions/$ext.rvx" ||
-        echo "vpod-web: WARNING: $ext not built (guest Play launch will miss it)" >&2
+        echo "vpod-web: WARNING: $ext missing (guest Play launch will miss it)" >&2
 done
 
 # The game shelf's catalogue: RepriseOS homebrew packages copied as they
@@ -93,19 +109,11 @@ with open(os.path.join(out, "games", "catalog.json"), "w") as f:
 print(f"vpod-web: catalogue {len(games)} games, {len(packages)} downloadable packages")
 PY
 
-# The demo store: a slice of the real library (the database, some music
-# folders including a video, artwork) plus the Reprise extensions, streamed
-# into the browser's own storage on first use. No account, no download
-# dialog — the store just appears with a progress bar.
-mkdir -p "$out/demo-store/iPod_Control/iTunes" "$out/demo-store/Reprise/Extensions"
-DEMO_DRIVE="$HOME/Library/Application Support/vPod/Drive/iPod_Control"
-if [ -f "$DEMO_DRIVE/iTunes/iTunesDB" ]; then
-    cp "$DEMO_DRIVE/iTunes/iTunesDB" "$out/demo-store/iPod_Control/iTunes/iTunesDB"
-    mkdir -p "$out/demo-store/iPod_Control/Music"
-    for dir in F13 F21 F42 F48; do
-        [ -d "$DEMO_DRIVE/Music/$dir" ] && cp -R "$DEMO_DRIVE/Music/$dir" "$out/demo-store/iPod_Control/Music/$dir"
-    done
-fi
+# The demo store: a synthetic skeleton only — an empty iPod_Control tree
+# plus the Reprise extensions — streamed into the browser's own storage on
+# first use. No bytes of any host library enter the bundle: the guest boots
+# with an empty library and the user fills the drive by dragging files in.
+mkdir -p "$out/demo-store/iPod_Control/iTunes" "$out/demo-store/iPod_Control/Music" "$out/demo-store/Reprise/Extensions"
 cp "$root/firmware/guest/classic-2.0.5/extensions/"*.rvx "$out/demo-store/Reprise/Extensions/" 2>/dev/null || true
 python3 - "$out/demo-store" <<'PY'
 import json, os, sys
@@ -114,12 +122,11 @@ files = []
 for base, _, names in os.walk(root):
     for name in names:
         full = os.path.join(base, name)
-        rel = os.path.relpath(full, root).replace(os.sep, "/")
+        rel = os.path.relpath(full, root)
         files.append({"path": rel, "size": os.path.getsize(full)})
 files.sort(key=lambda f: f["path"])
 with open(os.path.join(root, "manifest.json"), "w") as f:
     json.dump({"files": files}, f)
 print(f"vpod-web: demo store {len(files)} files")
 PY
-
 echo "vpod-web: built $out (serve with: node platform/web/serve-demo.mjs)"
