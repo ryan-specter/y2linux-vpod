@@ -66,8 +66,8 @@
     },
     "C12": {
       "status": "implemented",
-      "reason": "numeric download progress: vpod-install-ctl streams chunk progress, host shows DOWNLOADING <id> NN%",
-      "evidence": "vpod-install-ctl http_download_to; gm_tool2 progress parsing"
+      "reason": "shared 5-field VPOD_PROGRESS_FILE with rolling 3 s ETA (slice 5..55), bytes/ETA formatting, plus existing stdout progress lines",
+      "evidence": "platform/alpine-armv7/vpod-install-ctl; vpod-host.c (gm_progress_read); tools/test-install-progress.sh"
     },
     "C13": {
       "status": "implemented",
@@ -121,8 +121,8 @@
     },
     "C23": {
       "status": "implemented",
-      "reason": "fork backup guard copies .rockbox/.podbox/.rockpod into .vpod-store/backups/<stamp> before updates and installs",
-      "evidence": "vpod-host --self-test (fork-backup=ok)"
+      "reason": "fork backup guard copies .rockbox/.podbox/.rockpod into .vpod-store/backups/<stamp> with backup.json before updates and installs",
+      "evidence": "vpod-host --self-test (fork-backup=ok + backup.json)"
     },
     "C24": {
       "status": "implemented",

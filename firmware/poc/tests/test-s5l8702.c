@@ -1787,6 +1787,54 @@ int main(void) {
     codec_test_write(0x13, 0x60);                       /* PCM mixer B = -16 dB */
     assert(g_last_vol_l == 1600u && g_last_vol_r == 1600u);
 
+    /* 6a. Stock Classic capture path: playback volume writes never power the
+     * ADC, so Voice Memos still gets 22.05 kHz mono until a guest takes ADC
+     * ownership. */
+    {
+        char dir[] = "/tmp/s5l8702-stockcap-XXXXXX";
+        char path[128];
+        assert(mkdtemp(dir) != NULL);
+        static const int16_t pcm[4][2] = {
+            {100, 200}, {300, 400}, {1000, 1000}, {3000, 3000},
+        };
+        snprintf(path, sizeof path, "%s/mic", dir);
+        FILE *mf = fopen(path, "w");
+        assert(mf != NULL);
+        assert(fputs("on\n", mf) >= 0);
+        assert(fclose(mf) == 0);
+        snprintf(path, sizeof path, "%s/mic.pcm", dir);
+        FILE *pf = fopen(path, "wb");
+        assert(pf != NULL);
+        assert(fwrite(pcm, 4, 4, pf) == 4);
+        assert(fclose(pf) == 0);
+        setenv("PODIUM_ACCESSORY_DIR", dir, 1);
+        unsetenv("PODIUM_MIC_CAPTURE");
+        unsetenv("PODIUM_FM_CAPTURE");
+        acc_reset();
+        acc_refresh_now();
+        assert(acc_present() == 1 && !strcmp(acc_source_name(), "mic"));
+        s5l8702_mem_write(0x3ca00000u, 4, 1u);
+        s5l8702_mem_write(0x3ca00030u, 4, 0x1000u);
+        s5l8702_mem_write(0x3ca00034u, 4, 0x6u);
+        uint32_t w = 0;
+        s5l8702_mem_read(0x3ca00038u, 4, &w);
+        assert(w == ((uint32_t)200u | ((uint32_t)300u << 16)));
+        s5l8702_mem_read(0x3ca00038u, 4, &w);
+        assert(w == ((uint32_t)2000u | ((uint32_t)2000u << 16)));
+        codec_test_write(0x18u, 0xd8u);
+        acc_reset();
+        acc_refresh_now();
+        s5l8702_mem_read(0x3ca00038u, 4, &w);
+        assert(w == ((uint32_t)200u | ((uint32_t)300u << 16)));
+        unsetenv("PODIUM_ACCESSORY_DIR");
+        snprintf(path, sizeof path, "%s/mic", dir);
+        assert(unlink(path) == 0);
+        snprintf(path, sizeof path, "%s/mic.pcm", dir);
+        assert(unlink(path) == 0);
+        assert(rmdir(dir) == 0);
+        acc_reset();
+    }
+
     /* 6b. Classic I2S RX capture: a microphone accessory's frames reach the
      * RX data register and a 16-bit DMA channel, gated by the codec's ADC
      * power and mute bits and the I2S RX start bit. */
@@ -1827,6 +1875,10 @@ int main(void) {
         s5l8702_mem_write(0x3ca00000u, 4, 1u);
         s5l8702_mem_write(0x3ca00030u, 4, 0x1000u);
         s5l8702_mem_write(0x3ca00034u, 4, 0x6u);
+        /* Once a guest has powered the ADC it owns ADC power: powering it
+         * down again silences capture. */
+        codec_test_write(0x02u, 0x04u);
+        codec_test_write(0x0au, 0x00u);
         codec_test_write(0x02u, 0x0fu);
         codec_test_write(0x0au, 0x03u);
         uint32_t w = 0xffffffffu;
@@ -1866,6 +1918,10 @@ int main(void) {
         s5l8702_mem_write(0x3ca00034u, 4, 0x2u);
         s5l8702_mem_read(0x3ca00038u, 4, &w);
         assert(w == 0u);
+        /* Once a guest has powered the ADC it owns ADC power: powering it
+         * down again silences capture. */
+        codec_test_write(0x02u, 0x04u);
+        codec_test_write(0x0au, 0x00u);
         codec_test_write(0x02u, 0x0fu);
         codec_test_write(0x0au, 0x03u);
         unsetenv("PODIUM_ACCESSORY_DIR");
@@ -3966,6 +4022,33 @@ int main(void) {
         send_battery_frame("%100u");
         (void)pmu_i2c_read(0x4bu);
         (void)pmu_i2c_read(0x04u);
+        /* DMAC0 ch6: RAM-to-RAM memcpy fast path (non-overlapping) and
+         * overlapping fallback preserving forward word-loop order. */
+        const uint32_t dsrc = 0x08030000u, ddst = 0x08031000u;
+        const uint32_t mbase = 0x38200000u + 0x100u + 6u * 0x20u;
+        const uint32_t mctl = 8u | (2u << 18) | (2u << 21) | (1u << 26) | (1u << 27);
+        for (uint32_t i = 0; i < 8; i++)
+            s5l8702_mem_write(dsrc + i * 4u, 4, 0x10000000u + i);
+        s5l8702_mem_write(mbase + 0x00u, 4, dsrc);
+        s5l8702_mem_write(mbase + 0x04u, 4, ddst);
+        s5l8702_mem_write(mbase + 0x08u, 4, 0u);
+        s5l8702_mem_write(mbase + 0x0cu, 4, mctl);
+        s5l8702_mem_write(mbase + 0x10u, 4, 1u);
+        for (uint32_t i = 0; i < 8; i++) {
+            uint32_t v = 0;
+            s5l8702_mem_read(ddst + i * 4u, 4, &v);
+            assert(v == 0x10000000u + i);
+        }
+        s5l8702_mem_write(mbase + 0x00u, 4, dsrc);
+        s5l8702_mem_write(mbase + 0x04u, 4, dsrc + 4u);
+        s5l8702_mem_write(mbase + 0x08u, 4, 0u);
+        s5l8702_mem_write(mbase + 0x0cu, 4, mctl);
+        s5l8702_mem_write(mbase + 0x10u, 4, 1u);
+        for (uint32_t i = 1; i < 9; i++) {
+            uint32_t v = 0;
+            s5l8702_mem_read(dsrc + i * 4u, 4, &v);
+            assert(v == 0x10000000u);
+        }
     }
 
     test_hold_gating();

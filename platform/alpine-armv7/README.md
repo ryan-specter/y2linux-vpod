@@ -115,6 +115,14 @@ click-wheel catalog as fallback.
   `Esc`/F10 opens the Quick Menu, right-click toggles it; the mouse wheel scrolls
   and mouse clicks select tiles. In a headless build `--play` explains that the
   SDL2 window is needed.
+- **Shared progress, events, and backups:** `vpod-install-ctl` emits atomic
+  5-field `VPOD_PROGRESS_FILE` records with a rolling 3 s ETA (slice 5..55%),
+  unwraps single-level nested game `.zip` containers (ignoring `__MACOSX`) to
+  `Reprise/Games/<id>/Manifest.plist`, and renames `Doom` to `Freedoom` when
+  `VPOD_STORE_BUILD=1`. `vpod-host.c` reads the 2- and 5-field progress
+  records, handles `EVENT_GAME_LIFE` (kind 7) and `EVENT_CLICKER` (kind 8,
+  gating ring scroll while the piezo clicker is off), and writes `backup.json`
+  beside backed-up Rockbox/fork folders.
 
 ## Gaming Extras (save states, pause, rewind)
 

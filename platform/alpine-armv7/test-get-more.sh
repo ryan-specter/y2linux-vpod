@@ -329,4 +329,37 @@ if VPOD_STORE_BUILD=1 $ctl --refresh-catalog >/dev/null 2>&1; then
 fi
 echo "ok   store build refuses online catalog refresh"
 
+# ---- nested zip unwrap + store Doom -> Freedoom rename ----
+python3 - "$tmp" <<'PY3'
+import plistlib, sys, zipfile
+from pathlib import Path
+t = Path(sys.argv[1])
+cw_manifest = {"GUID": "33030", "Name": "Nested Game", "Version": "1.0", "DRM": False,
+               "Platforms": [{"PlatformID": 3, "ExecutablePath": "Executable/main.bin"}]}
+inner = t / "inner-cw.zip"
+with zipfile.ZipFile(inner, "w") as z:
+    z.writestr("Game/Manifest.plist", plistlib.dumps(cw_manifest, fmt=plistlib.FMT_XML))
+    z.writestr("Game/Executable/main.bin", b"bin")
+with zipfile.ZipFile(t / "wrapped-cw.zip", "w") as z:
+    z.writestr("__MACOSX/._junk", b"x")
+    z.writestr("Wrap/inner.zip", inner.read_bytes())
+PY3
+$ctl --inspect-file "$tmp/wrapped-cw.zip" | grep -q '^ok\tclickwheel\t33030\tNested Game$'
+$ctl --install-file "$tmp/wrapped-cw.zip" >/dev/null
+$ctl --apply "$tmp/drive" >/dev/null
+[ -f "$tmp/drive/Reprise/Games/33030/Manifest.plist" ]
+[ -f "$tmp/drive/Reprise/Games/33030/Executable/main.bin" ]
+echo "ok   nested zip unwrap installs to exact Reprise/Games/<id>/Manifest.plist"
+python3 - "$here/vpod-install-ctl" <<'PY4'
+import importlib.machinery, importlib.util, os, sys
+spec = importlib.util.spec_from_loader("ctl", importlib.machinery.SourceFileLoader("ctl", sys.argv[1]))
+ctl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ctl)
+os.environ["VPOD_STORE_BUILD"] = "1"
+assert ctl._store_display_name("Doom") == "Freedoom"
+os.environ["VPOD_STORE_BUILD"] = "0"
+assert ctl._store_display_name("Doom") == "Doom"
+PY4
+echo "ok   store build renames Doom to Freedoom"
+
 echo "test-get-more: PASS"

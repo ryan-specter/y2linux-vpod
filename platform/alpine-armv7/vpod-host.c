@@ -84,6 +84,8 @@
 #define EVENT_VOLUME     2u
 #define EVENT_BACKLIGHT  3u
 #define EVENT_AUDIO_RATE 5u
+#define EVENT_GAME_LIFE  7u   /* 1 a click-wheel game window is up, 0 it dropped */
+#define EVENT_CLICKER    8u   /* 1 the guest's piezo clicker is on, 0 it is Off */
 #define EVENT_TRACK      9u   /* state: serial of the track the guest opened */
 #define EVENT_PLAYSTATE  10u  /* state: 1 guest audio is playing, 0 paused/stopped */
 
@@ -188,6 +190,14 @@ typedef struct {
     int            self_test;
     int            play_mode;
     int            play_running;
+    int            game_life;
+    int            clicker_on;
+    char           gm_progress_path[1100];
+    int            gm_percent;
+    long           gm_bytes_done;
+    long           gm_bytes_total;
+    int            gm_eta;
+    char           gm_phase[48];
     int            play_sel;
     int            play_top;
     int            play_count;
@@ -1265,6 +1275,10 @@ static void init_state(HostState *h) {
     /* Absent hardware (FM radio, raw USB gadget) stays inactive on desktop */
     h->caps = VPOD_CAP_DISPLAY | VPOD_CAP_TOUCH_WHEEL | VPOD_CAP_KEYBOARD |
               VPOD_CAP_AUDIO_OUT | VPOD_CAP_STORAGE | VPOD_CAP_CHARGING;
+    h->clicker_on = 1;
+    h->gm_bytes_done = -1;
+    h->gm_bytes_total = -1;
+    h->gm_eta = -1;
     h->store_build = is_store_build();
     h->system = h->store_build ? SYS_ROCKBOX : SYS_REPRISE;
     {
@@ -1729,6 +1743,44 @@ static int ext_run(const char *tool, const char *verb, const char *arg, char *ou
 
 /* Run the host catalog tool (vpod-install-ctl) with up to two arguments,
  * against the folder drive and the data folder, like the Linux/Mac hosts. */
+static void gm_progress_read(HostState *h) {
+    if (!h->gm_progress_path[0]) return;
+    FILE *f = fopen(h->gm_progress_path, "r");
+    if (!f) return;
+    char buf[200] = "";
+    if (fgets(buf, sizeof buf, f)) {
+        int pct = -1, eta = -1;
+        long done = -1, total = -1;
+        char phase[48] = "";
+        int n = sscanf(buf, "%d\t%47[^\t\n]\t%ld\t%ld\t%d",
+                       &pct, phase, &done, &total, &eta);
+        if (n >= 1 && pct >= 0 && pct <= 100) {
+            h->gm_percent = pct;
+            if (phase[0]) snprintf(h->gm_phase, sizeof h->gm_phase, "%s", phase);
+            h->gm_bytes_done = (n >= 3) ? done : -1;
+            h->gm_bytes_total = (n >= 4) ? total : -1;
+            h->gm_eta = (n >= 5) ? eta : -1;
+        }
+    }
+    fclose(f);
+}
+
+static void gm_bytes_line(const HostState *h, char *out, size_t cap) {
+    out[0] = '\0';
+    if (h->gm_bytes_total >= 0 && h->gm_bytes_done >= 0) {
+        snprintf(out, cap, "%.1f of %.1f MB", h->gm_bytes_done / 1048576.0,
+                 h->gm_bytes_total / 1048576.0);
+    } else if (h->gm_bytes_done >= 0) {
+        snprintf(out, cap, "%.1f MB", h->gm_bytes_done / 1048576.0);
+    }
+}
+
+static void gm_eta_line(const HostState *h, char *out, size_t cap) {
+    out[0] = '\0';
+    if (h->gm_eta >= 0)
+        snprintf(out, cap, "%d:%02d remaining", h->gm_eta / 60, h->gm_eta % 60);
+}
+
 static int gm_tool2(const char *tool, const char *verb, const char *a1, const char *a2,
                     char *out, size_t cap) {
     const char *folder = (g_host.folder_path && *g_host.folder_path)
@@ -1742,6 +1794,7 @@ static int gm_tool2(const char *tool, const char *verb, const char *a1, const ch
         else buf[0] = 0;
         if (buf[0]) setenv("VPOD_DATA_DIR", buf, 1);
     }
+    if (g_host.gm_progress_path[0]) setenv("VPOD_PROGRESS_FILE", g_host.gm_progress_path, 1);
     if (g_host.store_build) setenv("VPOD_STORE_BUILD", "1", 1);
     if (!tool || !verb || !out || cap == 0) return -1;
     out[0] = '\0';
@@ -2245,6 +2298,15 @@ static void *frame_thread_fn(void *arg) {
                 pthread_mutex_unlock(&h->audio_lock);
             } else if (kind == EVENT_BACKLIGHT) {
                 h->backlight_level = (int)(val & 0xffu);
+            } else if (kind == EVENT_GAME_LIFE) {
+                h->game_life = val ? 1 : 0;
+            } else if (kind == EVENT_CLICKER) {
+                int on = val ? 1 : 0;
+                if (h->clicker_on && !on && h->dragging_wheel) {
+                    send_key(h, '&');
+                    h->wheel_pos = -1;
+                }
+                h->clicker_on = on;
             } else if (kind == EVENT_TRACK) {
                 h->now_track_serial = (int)val;
                 if (val == 0) h->now_track[0] = 0;
@@ -2396,6 +2458,8 @@ static int start_runner(HostState *h) {
         snprintf(stale, sizeof stale, "%sgx.cmd", h->runtime_dir); unlink(stale);
     }
     h->gx_enabled = 0;
+    h->game_life = 0;
+    h->clicker_on = 1;
     h->gx_paused = 0;
     h->gx_rewind_frames = 0;
     h->gx_last[0] = 0;
@@ -2797,6 +2861,9 @@ static int fork_backup_guard(HostState *h, char *err, size_t cap) {
     char root[1400];
     snprintf(root, sizeof root, "%s/.vpod-store/backups/%s", h->folder_path, stamp);
     mkdir_p_simple(root);
+    int total_files = 0;
+    char forks_json[128] = "[";
+    size_t flen = 1;
     for (int i = 0; FORKS[i]; i++) {
         char src[1300], dst[1500];
         snprintf(src, sizeof src, "%s/%s", h->folder_path, FORKS[i]);
@@ -2806,6 +2873,25 @@ static int fork_backup_guard(HostState *h, char *err, size_t cap) {
             if (err && cap) snprintf(err, cap, "Could not back up %s", FORKS[i]);
             return -1;
         }
+        DIR *cd = opendir(dst);
+        if (cd) {
+            struct dirent *ce;
+            while ((ce = readdir(cd)) != NULL) {
+                if (ce->d_name[0] != '.') total_files++;
+            }
+            closedir(cd);
+        }
+        if (flen > 1 && flen + 1 < sizeof forks_json) forks_json[flen++] = ',';
+        flen += (size_t)snprintf(forks_json + flen, sizeof forks_json - flen, "\"%s\"", FORKS[i]);
+    }
+    if (flen + 1 < sizeof forks_json) { forks_json[flen++] = ']'; forks_json[flen] = 0; }
+    char meta[1550], json[256];
+    snprintf(meta, sizeof meta, "%s/backup.json", root);
+    snprintf(json, sizeof json, "{\"files\":%d,\"fork\":%s,\"timestamp\":\"%s\"}\n",
+             total_files, forks_json, stamp);
+    if (write_file_atomic(meta, json) != 0) {
+        if (err && cap) snprintf(err, cap, "Could not write backup.json");
+        return -1;
     }
     return 0;
 }
@@ -3888,16 +3974,33 @@ static int run_self_test(void) {
         snprintf(glob, sizeof glob, "%s/.vpod-store/backups", drv);
         DIR *d = opendir(glob);
         if (!d) return 252;
-        int found = 0;
+        int found = 0, found_json = 0;
         struct dirent *e;
         while ((e = readdir(d)) != NULL) {
             if (e->d_name[0] == '.') continue;
-            char cfg[1600], buf[64];
+            char cfg[1600], jpath[1600], buf[64];
             snprintf(cfg, sizeof cfg, "%s/%s/.rockbox/config.cfg", glob, e->d_name);
+            snprintf(jpath, sizeof jpath, "%s/%s/backup.json", glob, e->d_name);
             if (read_small_text(cfg, buf, sizeof buf) > 0 && strstr(buf, "volume: 7")) found = 1;
+            if (access(jpath, F_OK) == 0) found_json = 1;
         }
         closedir(d);
-        if (!found) return 253;
+        if (!found || !found_json) return 253;
+        /* Shared 2- and 5-field install progress parsing and formatting. */
+        snprintf(g_host.gm_progress_path, sizeof g_host.gm_progress_path, "%s/progress", drv);
+        write_file_atomic(g_host.gm_progress_path, "45\tDOWNLOADING\n");
+        gm_progress_read(&g_host);
+        if (g_host.gm_percent != 45 || strcmp(g_host.gm_phase, "DOWNLOADING") != 0
+            || g_host.gm_bytes_done != -1) return 254;
+        write_file_atomic(g_host.gm_progress_path, "42\tDOWNLOADING\t12918456\t36909875\t161\n");
+        gm_progress_read(&g_host);
+        char bline[64], eline[64];
+        gm_bytes_line(&g_host, bline, sizeof bline);
+        gm_eta_line(&g_host, eline, sizeof eline);
+        if (g_host.gm_percent != 42 || g_host.gm_bytes_done != 12918456
+            || !strstr(bline, "12.3 of 35.2 MB") || strcmp(eline, "2:41 remaining") != 0)
+            return 255;
+        g_host.gm_progress_path[0] = 0;
         g_host.folder_path = NULL;
     }
 
@@ -4373,6 +4476,7 @@ static int run_sdl2_ui(HostState *h) {
                         h->wheel_pos = h->wheel_down_pos;
                     }
                     if (h->wheel_moved) {
+                        if (!h->clicker_on) continue;
                         int pos = touch_pos_from_xy(h, x, y);
                         h->touch_angle = atan2((double)(y - h->wheel_cy),
                                                (double)(x - h->wheel_cx));
