@@ -291,6 +291,15 @@ public class VpodView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
+        // Rotation/resize: the remembered wheel geometry and the live angle
+        // reference were measured in the old orientation's coordinates — drop
+        // them so a re-place after a rotation never lands stale geometry.
+        if (oldw != 0 && oldh != 0 && (oldw != w || oldh != h)) {
+            restCx = 0f;
+            restCy = 0f;
+            restAngle = Float.NaN;
+            hasAngle = false;
+        }
         computeLayout(w, h);
     }
 
