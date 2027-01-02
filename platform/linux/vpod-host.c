@@ -5007,6 +5007,8 @@ static int start_runner(HostState *h) {
         setenv("PODIUM_POWER_JSON", h->power_json_path, 1);
         setenv("PODIUM_POWER_SUPPLY_DIR", h->power_supply_dir, 1);
         setenv("RUNNER_TMP", h->gx_tmp, 1);
+        /* Film sound clock: host output latency (pw-cat/aplay buffer + device). */
+        setenv("VPOD_AV_LAG_MS", "180", 0);
         if (gx_runner_on(h)) {
             char slot_dir[1300];
             gx_slot_dir(h, slot_dir, sizeof slot_dir);
