@@ -271,6 +271,7 @@ struct app {
     uint16_t guest[GUEST_W * GUEST_H];
     int guest_life;         /* GAME_LIFE state from IPE1 kind 7, if sent */
     int clicker_on;         /* CLICKER state from IPE1 kind 8 (default 1) */
+    int expose_firmware;    /* Play option: keep showing guest firmware UI */
     long seq;
 };
 
@@ -803,36 +804,44 @@ static void draw_updates(void) {
 static void draw_system(void) {
     backdrop();
     chrome_top("System");
-    int rows = 5;
+    int rows = A.play_mode ? 6 : 5;
     if (A.sel < 0) A.sel = 0;
     if (A.sel >= rows) A.sel = rows - 1;
+    int step = rows == 6 ? 44 : 52;
+    int rh = rows == 6 ? 40 : 46;
     for (int i = 0; i < rows; i++) {
-        int y = 56 + i * 52;
+        int y = 54 + i * step;
         int selected = i == A.sel;
-        rrect(20, y, PANEL_W - 40, 46, 12, selected ? C_CARD_HI : C_CARD);
-        if (selected) rrect_stroke(20, y, PANEL_W - 40, 46, 12, 2, C_ACCENT);
+        rrect(20, y, PANEL_W - 40, rh, 12, selected ? C_CARD_HI : C_CARD);
+        if (selected) rrect_stroke(20, y, PANEL_W - 40, rh, 12, 2, C_ACCENT);
         if (i == 0) {
             text(34, y + 6, "Emulation mode", 2, C_INK);
-            text(34, y + 28, "Performance keeps fast paths; Accurate is stricter.", 1, C_MUTED);
-            rrect(PANEL_W - 36 - 118, y + 8, 110, 26, 13, C_ACCENT);
-            text(PANEL_W - 36 - 108, y + 16,
+            text(34, y + 25, "Performance keeps fast paths; Accurate is stricter.", 1, C_MUTED);
+            rrect(PANEL_W - 36 - 118, y + 7, 110, 26, 13, C_ACCENT);
+            text(PANEL_W - 36 - 108, y + 15,
                  !strcmp(A.mode, "accurate") ? "ACCURATE" : "PERFORMANCE", 1, C_DARK);
         } else if (i == 1) {
             text(34, y + 6, "Storage", 2, C_INK);
             char sub[300];
             snprintf(sub, sizeof sub, "%s   -   %s", A.drive_scope, A.drive[0] ? A.drive : "app storage");
-            text_fit(34, y + 28, PANEL_W - 70, sub, 1, C_MUTED);
+            text_fit(34, y + 25, PANEL_W - 70, sub, 1, C_MUTED);
         } else if (i == 2) {
             text(34, y + 6, "USB passthrough", 2, C_INK);
-            text(34, y + 28, A.cap_usb ? "Ready: the player appears as a USB iPod."
+            text(34, y + 25, A.cap_usb ? "Ready: the player appears as a USB iPod."
                                        : "Unavailable on this system; the guest still boots.", 1, C_MUTED);
         } else if (i == 3) {
             text(34, y + 6, "FM radio", 2, C_INK);
-            text(34, y + 28, A.cap_fm ? "FM hardware present."
+            text(34, y + 25, A.cap_fm ? "FM hardware present."
                                       : "No FM hardware on this unit; the radio menu is hidden.", 1, C_MUTED);
-        } else {
+        } else if (i == 4) {
             text(34, y + 6, "Battery", 2, C_INK);
-            text(34, y + 28, "Always on: the player's own battery powers the guest.", 1, C_MUTED);
+            text(34, y + 25, "Always on: the player's own battery powers the guest.", 1, C_MUTED);
+        } else {
+            text(34, y + 6, "Show full firmware", 2, C_INK);
+            text(34, y + 25, "Keep the guest UI visible in Play instead of returning on exit.", 1, C_MUTED);
+            rrect(PANEL_W - 36 - 68, y + 7, 60, 26, 13, A.expose_firmware ? C_ACCENT : C_CARD_HI);
+            text(PANEL_W - 36 - 50, y + 15, A.expose_firmware ? "ON" : "OFF", 1,
+                 A.expose_firmware ? C_DARK : C_INK);
         }
     }
     chrome_footer("Select change    -    Menu Play");
@@ -877,7 +886,7 @@ static void draw_progress(void) {
 
 static void draw_guest(void) {
     fill(C_BG0);
-    if (A.guest_has_frame && (A.guest_visible || !A.play_mode)) {
+    if (A.guest_has_frame && (A.guest_visible || !A.play_mode || A.expose_firmware)) {
         int ox = (PANEL_W - GUEST_W) / 2, oy = (PANEL_H - GUEST_H) / 2;
         fill(C_DARK);
         for (int y = 0; y < GUEST_H; y++)
@@ -1061,6 +1070,11 @@ static void key_select(void) {
             char p[600];
             snprintf(p, sizeof p, "%s/mode", A.state_dir);
             write_file(p, !strcmp(A.mode, "accurate") ? "accurate\n" : "performance\n");
+        } else if (A.play_mode && A.sel == 5) {
+            A.expose_firmware = !A.expose_firmware;
+            char p[600];
+            snprintf(p, sizeof p, "%s/expose_firmware", A.state_dir);
+            write_file(p, A.expose_firmware ? "1\n" : "0\n");
         }
         break;
     case SC_PROGRESS:
@@ -1095,7 +1109,7 @@ static void move_sel(int delta) {
     case SC_GETMORE: n = A.ncat + 1; A.sel = (A.sel + delta + n) % n; break;
     case SC_EXTRAS: n = 5; A.sel = (A.sel + delta + n) % n; break;
     case SC_UPDATES: if (A.nupd > 0) { n = A.nupd; A.sel = (A.sel + delta + n) % n; } break;
-    case SC_SYSTEM: n = 5; A.sel = (A.sel + delta + n) % n; break;
+    case SC_SYSTEM: n = A.play_mode ? 6 : 5; A.sel = (A.sel + delta + n) % n; break;
     default: break;
     }
 }
@@ -1159,7 +1173,7 @@ static void parse_stream(const unsigned char *buf, size_t n, size_t *carry,
                 if (val == 1) { A.guest_visible = 1; A.screen = SC_GUEST; }
                 else if (val == 0) {
                     A.guest_visible = 0;
-                    if (A.screen == SC_GUEST) { go(SC_PLAY); load_games(); }
+                    if (A.screen == SC_GUEST && !A.expose_firmware) { go(SC_PLAY); load_games(); }
                 }
             } else if (kind == 8) { /* CLICKER: 0 silences wheel haptics/ring drag */
                 A.clicker_on = val ? 1 : 0;
@@ -1240,6 +1254,9 @@ int main(int argc, char **argv) {
         snprintf(mp, sizeof mp, "%s/mode", A.state_dir);
         char *m = read_all(mp);
         if (m) { snprintf(A.mode, sizeof A.mode, "%s", trim(m)); free(m); }
+        snprintf(mp, sizeof mp, "%s/expose_firmware", A.state_dir);
+        char *ef = read_all(mp);
+        if (ef) { A.expose_firmware = (trim(ef)[0] == '1'); free(ef); }
     }
     init_screen(initial);
     if (A.screen == SC_GETMORE) load_catalog();
