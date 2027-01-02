@@ -32,6 +32,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2299,7 +2300,17 @@ static void *frame_thread_fn(void *arg) {
             } else if (kind == EVENT_BACKLIGHT) {
                 h->backlight_level = (int)(val & 0xffu);
             } else if (kind == EVENT_GAME_LIFE) {
+                int was = h->game_life;
                 h->game_life = val ? 1 : 0;
+                if (h->play_mode && h->play_running) {
+                    if (h->game_life) {
+                        h->play_visible = 1;
+                    } else if (was) {
+                        h->play_visible = 0;
+                        h->play_running = 0;
+                        snprintf(h->play_status, sizeof h->play_status, "GAME EXITED - BACK TO SHELF");
+                    }
+                }
             } else if (kind == EVENT_CLICKER) {
                 int on = val ? 1 : 0;
                 if (h->clicker_on && !on && h->dragging_wheel) {
@@ -4136,8 +4147,93 @@ static void refresh_theme(HostState *h, int now_ms) {
     if (target != h->theme_target) h->theme_target = target;
 }
 
+static void alpine_set_status(HostState *h, const char *fmt, ...) {
+    char msg[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    snprintf(h->play_status, sizeof h->play_status, "%s", msg);
+    fprintf(stderr, "vpod-host: %s\n", msg);
+}
+
+static void handle_drop_file(HostState *h, const char *path) {
+    if (!h || !path || !*path) return;
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    const char *ext = strrchr(base, '.');
+    const char *drive = (h->folder_path && *h->folder_path) ? h->folder_path : getenv("VPOD_FOLDER");
+    char out[4096];
+    if (ext && (strcasecmp(ext, ".zip") == 0 || strcasecmp(ext, ".ipg") == 0)) {
+        if (gm_tool2("vpod-install-ctl", "--install-file", path, NULL, out, sizeof out) == 0) {
+            if (h->runner_pid > 0) stop_runner(h);
+            gm_tool2("vpod-install-ctl", "--apply", NULL, NULL, out, sizeof out);
+            if (h->play_mode && !h->play_running) play_load_games(h);
+            else start_runner(h);
+            alpine_set_status(h, "Installed %s.", base);
+        } else {
+            alpine_set_status(h, "Could not install %s.", base);
+        }
+    } else if (ext && strcasecmp(ext, ".ics") == 0 && drive && *drive) {
+        char cal_dir[PATH_MAX], dst[PATH_MAX];
+        snprintf(cal_dir, sizeof cal_dir, "%s/Calendars", drive);
+        mkdir(cal_dir, 0755);
+        snprintf(dst, sizeof dst, "%s/%s", cal_dir, base);
+        FILE *fi = fopen(path, "rb"), *fo = fopen(dst, "wb");
+        if (fi && fo) {
+            char buf[4096]; size_t n;
+            while ((n = fread(buf, 1, sizeof buf, fi)) > 0) fwrite(buf, 1, n, fo);
+            fclose(fi); fclose(fo);
+            alpine_set_status(h, "Imported calendar %s.", base);
+        } else {
+            if (fi) fclose(fi);
+            if (fo) fclose(fo);
+            alpine_set_status(h, "Could not import %s.", base);
+        }
+    } else if (strcasecmp(base, "reprise.bin") == 0 && drive && *drive) {
+        char fw_dir[PATH_MAX], dst[PATH_MAX];
+        snprintf(fw_dir, sizeof fw_dir, "%s/Reprise/Firmware", drive);
+        mkdir(fw_dir, 0755);
+        snprintf(dst, sizeof dst, "%s/reprise.bin", fw_dir);
+        FILE *fi = fopen(path, "rb"), *fo = fopen(dst, "wb");
+        if (fi && fo) {
+            char buf[4096]; size_t n;
+            while ((n = fread(buf, 1, sizeof buf, fi)) > 0) fwrite(buf, 1, n, fo);
+            fclose(fi); fclose(fo);
+            h->repriseos = 1;
+            alpine_set_status(h, "Imported RepriseOS firmware.");
+        } else {
+            if (fi) fclose(fi);
+            if (fo) fclose(fo);
+            alpine_set_status(h, "Could not import reprise.bin.");
+        }
+    }
+}
+
+static void handle_sdl_controller_button(HostState *h, int btn, int down) {
+    unsigned char ch = 0;
+    switch (btn) {
+    case SDL_CONTROLLER_BUTTON_A: ch = down ? 'C' : 'c'; break;
+    case SDL_CONTROLLER_BUTTON_B:
+    case SDL_CONTROLLER_BUTTON_DPAD_UP: ch = down ? 'M' : 'm'; break;
+    case SDL_CONTROLLER_BUTTON_X:
+    case SDL_CONTROLLER_BUTTON_Y:
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: ch = down ? 'P' : 'p'; break;
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: ch = down ? 'B' : 'b'; break;
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: ch = down ? 'F' : 'f'; break;
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: if (down) ch = 'q'; break;
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: if (down) ch = 'e'; break;
+    case SDL_CONTROLLER_BUTTON_START:
+        if (down) { h->quick_menu_open = !h->quick_menu_open; h->quick_menu_sel = 0; }
+        return;
+    default: return;
+    }
+    if (ch) send_key(h, ch);
+}
+
 static int run_sdl2_ui(HostState *h) {
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "vpod-host: SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
@@ -4151,6 +4247,11 @@ static int run_sdl2_ui(HostState *h) {
     if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, WIN_W, WIN_H);
     SDL_EventState(SDL_SYSWMEVENT, SDL_IGNORE);
+    SDL_GameController *gpad = NULL;
+    float gpad_wheel_acc = 0.0f;
+    for (int gi = 0; gi < SDL_NumJoysticks() && !gpad; gi++) {
+        if (SDL_IsGameController(gi)) gpad = SDL_GameControllerOpen(gi);
+    }
     if (h->play_mode) play_load_games(h);
     else start_runner(h);
     uint32_t last_tick = SDL_GetTicks();
@@ -4198,6 +4299,17 @@ static int run_sdl2_ui(HostState *h) {
         float dt = (float)(now - last_tick) / 1000.0f;
         last_tick = now;
         if (dt > 0.1f) dt = 0.1f;
+        if (gpad) {
+            Sint16 rx = SDL_GameControllerGetAxis(gpad, SDL_CONTROLLER_AXIS_RIGHTX);
+            float fx = (float)rx / 32767.0f;
+            if (fabsf(fx) >= 0.28f) {
+                gpad_wheel_acc += fx * 18.0f * (dt > 0.0f ? dt : 0.016f);
+                while (gpad_wheel_acc >= 1.0f) { send_key(h, 'e'); gpad_wheel_acc -= 1.0f; }
+                while (gpad_wheel_acc <= -1.0f) { send_key(h, 'q'); gpad_wheel_acc += 1.0f; }
+            } else {
+                gpad_wheel_acc = 0.0f;
+            }
+        }
         float target = h->theme_target ? 1.0f : 0.0f;
         float step = dt / 0.22f; /* 220 ms material cross-fade */
         if (h->theme_mix < target) {
@@ -4211,6 +4323,31 @@ static int run_sdl2_ui(HostState *h) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_QUIT) { quit = 1; break; }
+            if (ev.type == SDL_DROPFILE && ev.drop.file) {
+                handle_drop_file(h, ev.drop.file);
+                SDL_free(ev.drop.file);
+                continue;
+            }
+            if (ev.type == SDL_CONTROLLERDEVICEADDED && !gpad && SDL_IsGameController(ev.cdevice.which)) {
+                gpad = SDL_GameControllerOpen(ev.cdevice.which);
+                continue;
+            }
+            if (ev.type == SDL_CONTROLLERDEVICEREMOVED && gpad) {
+                SDL_Joystick *js = SDL_GameControllerGetJoystick(gpad);
+                if (js && SDL_JoystickInstanceID(js) == ev.cdevice.which) {
+                    SDL_GameControllerClose(gpad);
+                    gpad = NULL;
+                }
+                continue;
+            }
+            if (ev.type == SDL_CONTROLLERBUTTONDOWN || ev.type == SDL_CONTROLLERBUTTONUP) {
+                handle_sdl_controller_button(h, ev.cbutton.button, ev.type == SDL_CONTROLLERBUTTONDOWN);
+                continue;
+            }
+            if (ev.type == SDL_CONTROLLERAXISMOTION && ev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT && ev.caxis.value > 20000) {
+                if (h->gaming_extras) gx_send(h, "rewind", "back");
+                continue;
+            }
             if (ev.type == SDL_KEYDOWN) {
                 if (ev.key.repeat) continue; /* one key press = one step */
                 if (h->play_cat_open) {
@@ -4517,6 +4654,7 @@ static int run_sdl2_ui(HostState *h) {
         SDL_RenderPresent(ren);
         SDL_Delay(8);
     }
+    if (gpad) { SDL_GameControllerClose(gpad); gpad = NULL; }
     stop_runner(h);
     SDL_EnableScreenSaver();
     SDL_DestroyTexture(tex);

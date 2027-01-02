@@ -364,31 +364,59 @@ static const uint32_t stub_sys_enable[] = {
 static volatile uint32_t *g_page;
 
 int pv_init(void) {
+#ifdef __EMSCRIPTEN__
+    /* Web: the interpreter never executes the stubs — it stops at the page
+     * and emulates the function in the handler — so the page is only the
+     * shadow words. A plain allocation plays it; the guest address stays
+     * virtual and the stub layout stays byte-identical. */
+    /* A/B switch while the web boot is being tuned: VPOD_WEB_PV=0 runs the
+     * unpatched image (as a native build without the pv page does). */
+    const char *e = getenv("VPOD_WEB_PV");
+    if (e && !atoi(e)) return -1;
+    g_page = calloc(1, PV_SIZE);
+    if (!g_page) return -1;
+#else
+    /* The page prefers to live at the guest's own PV_BASE (Linux honours the
+     * hint, and stub code sits executable there), but the CPU model never
+     * requires it: the guest calls the stubs at the guest VA PV_BASE and the
+     * model enters them through pv_emulate(), with the shadow words reached
+     * through g_page. On Apple Silicon the low 4 GB of the address space is
+     * reserved for the process: a hint there is ignored, MAP_FIXED is
+     * refused, and a writable+executable page needs MAP_JIT, which always
+     * picks its own address (probed 2027-01-01: hint ignored, MAP_FIXED
+     * EINVAL/ENOMEM, W+X without MAP_JIT EPERM). So take the preferred page
+     * when the kernel grants it and fall back to a kernel-chosen one,
+     * executable where the platform allows it and plain writable otherwise. */
     void *p = mmap((void *)(uintptr_t)PV_BASE, PV_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) return -1;
-    if ((uintptr_t)p != PV_BASE) {                      /* the hint was not free: no paravirtualization */
-        munmap(p, PV_SIZE);
-        return -1;
+    if (p == MAP_FAILED || (uintptr_t)p != PV_BASE) {   /* hint refused or moved */
+        if (p != MAP_FAILED) munmap(p, PV_SIZE);
+        /* A writable page is enough on the fallback path: the stubs are
+         * entered through pv_emulate() and nothing jumps into the page. A
+         * MAP_JIT page would additionally need the pthread W^X toggle around
+         * every write (measured SIGBUS without it), so it is not used. */
+        p = mmap(NULL, PV_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) return -1;
     }
-    memcpy((uint8_t *)p + (PV_DISABLE - PV_BASE), stub_disable, sizeof stub_disable);
-    memcpy((uint8_t *)p + (PV_RESTORE - PV_BASE), stub_restore, sizeof stub_restore);
-    memcpy((uint8_t *)p + (PV_MASK_SAVE - PV_BASE), stub_mask_save, sizeof stub_mask_save);
-    memcpy((uint8_t *)p + (PV_IF_DISABLE - PV_BASE), stub_if_disable, sizeof stub_if_disable);
-    memcpy((uint8_t *)p + (PV_IF_RESTORE - PV_BASE), stub_if_restore, sizeof stub_if_restore);
-    memcpy((uint8_t *)p + (PV_IRQ_ENABLED - PV_BASE), stub_irq_enabled, sizeof stub_irq_enabled);
-    memcpy((uint8_t *)p + (PV_IN_INT - PV_BASE), stub_in_int, sizeof stub_in_int);
-    memcpy((uint8_t *)p + (PV_IF_DISABLE_PTR - PV_BASE), stub_if_disable_ptr, sizeof stub_if_disable_ptr);
-    memcpy((uint8_t *)p + (PV_IF_DISABLE_FULL - PV_BASE), stub_if_disable_full, sizeof stub_if_disable_full);
-    memcpy((uint8_t *)p + (PV_RB_IRQ_SAVE - PV_BASE), stub_rb_irq_save, sizeof stub_rb_irq_save);
-    memcpy((uint8_t *)p + (PV_RB_IRQ_OFF - PV_BASE), stub_rb_irq_off, sizeof stub_rb_irq_off);
-    memcpy((uint8_t *)p + (PV_RB_IRQ_ON - PV_BASE), stub_rb_irq_on, sizeof stub_rb_irq_on);
-    memcpy((uint8_t *)p + (PV_CL_RESTORE - PV_BASE), stub_cl_restore, sizeof stub_cl_restore);
-    memcpy((uint8_t *)p + (PV_CL_DISABLE - PV_BASE), stub_cl_disable, sizeof stub_cl_disable);
-    memcpy((uint8_t *)p + (PV_SYS_ENTER - PV_BASE), stub_sys_enter, sizeof stub_sys_enter);
-    memcpy((uint8_t *)p + (PV_SYS_ENABLE - PV_BASE), stub_sys_enable, sizeof stub_sys_enable);
-    __builtin___clear_cache((char *)p, (char *)p + PV_SIZE);
     g_page = p;
+#endif
+    memcpy((uint8_t *)g_page + (PV_DISABLE - PV_BASE), stub_disable, sizeof stub_disable);
+    memcpy((uint8_t *)g_page + (PV_RESTORE - PV_BASE), stub_restore, sizeof stub_restore);
+    memcpy((uint8_t *)g_page + (PV_MASK_SAVE - PV_BASE), stub_mask_save, sizeof stub_mask_save);
+    memcpy((uint8_t *)g_page + (PV_IF_DISABLE - PV_BASE), stub_if_disable, sizeof stub_if_disable);
+    memcpy((uint8_t *)g_page + (PV_IF_RESTORE - PV_BASE), stub_if_restore, sizeof stub_if_restore);
+    memcpy((uint8_t *)g_page + (PV_IRQ_ENABLED - PV_BASE), stub_irq_enabled, sizeof stub_irq_enabled);
+    memcpy((uint8_t *)g_page + (PV_IN_INT - PV_BASE), stub_in_int, sizeof stub_in_int);
+    memcpy((uint8_t *)g_page + (PV_IF_DISABLE_PTR - PV_BASE), stub_if_disable_ptr, sizeof stub_if_disable_ptr);
+    memcpy((uint8_t *)g_page + (PV_IF_DISABLE_FULL - PV_BASE), stub_if_disable_full, sizeof stub_if_disable_full);
+    memcpy((uint8_t *)g_page + (PV_RB_IRQ_SAVE - PV_BASE), stub_rb_irq_save, sizeof stub_rb_irq_save);
+    memcpy((uint8_t *)g_page + (PV_RB_IRQ_OFF - PV_BASE), stub_rb_irq_off, sizeof stub_rb_irq_off);
+    memcpy((uint8_t *)g_page + (PV_RB_IRQ_ON - PV_BASE), stub_rb_irq_on, sizeof stub_rb_irq_on);
+    memcpy((uint8_t *)g_page + (PV_CL_RESTORE - PV_BASE), stub_cl_restore, sizeof stub_cl_restore);
+    memcpy((uint8_t *)g_page + (PV_CL_DISABLE - PV_BASE), stub_cl_disable, sizeof stub_cl_disable);
+    memcpy((uint8_t *)g_page + (PV_SYS_ENTER - PV_BASE), stub_sys_enter, sizeof stub_sys_enter);
+    memcpy((uint8_t *)g_page + (PV_SYS_ENABLE - PV_BASE), stub_sys_enable, sizeof stub_sys_enable);
+    __builtin___clear_cache((char *)g_page, (char *)g_page + PV_SIZE);
     return 0;
 }
 
