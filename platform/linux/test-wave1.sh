@@ -31,7 +31,9 @@ VPOD_DATA_DIR="$data" VPOD_PROGRESS_FILE="$progress_file" \
 [ -f "$drive/Reprise/Extensions/equalizer.rvx" ] || fail "apply did not install the staged extension"
 [ -f "$progress_file" ] || fail "vpod-install-ctl wrote no progress file"
 last=$(tail -n 1 "$progress_file")
-[ "$last" = "$(printf '100\tDONE')" ] || fail "progress did not finish at 100 DONE (got: $last)"
+# The shared record is "<pct>\t<phase>\t<done>\t<total>\t<eta>"; the apply
+# carries no byte counts, so the numeric fields stay -1 (docs/INSTALL-PROGRESS.md).
+[ "$last" = "$(printf '100\tDONE\t-1\t-1\t-1')" ] || fail "progress did not finish at 100 DONE (got: $last)"
 ok "install progress file reports 100 DONE after --apply"
 
 # without VPOD_PROGRESS_FILE the tool stays exactly as it was (no file written)

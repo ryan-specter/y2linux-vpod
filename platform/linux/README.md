@@ -417,13 +417,19 @@ command for tests.
 
 ## Numeric install progress
 
-`vpod-install-ctl` reports its progress as `<percent><TAB><phase>` in
-`$VPOD_PROGRESS_FILE`, rewritten atomically: `5 DOWNLOADING`, `55 VERIFYING`,
-`75 STAGED`, `80 INSTALLING`, `100 DONE` (or `FAILED`). The host runs Get More
-installs on a worker thread and paints a card with the phase, a bar and the
-number (`INSTALL EQUALIZER / DOWNLOADING / 45%`) until the tool finishes, then
-restarts the guest with the same restart notice as before. Without
-`VPOD_PROGRESS_FILE` the tool behaves exactly as it did.
+`vpod-install-ctl` reports its progress as the shared record
+(docs/INSTALL-PROGRESS.md): `<pct><TAB><phase><TAB><done><TAB><total><TAB><eta>`
+in `$VPOD_PROGRESS_FILE`, rewritten atomically. The phase marks are the same
+(`5 DOWNLOADING`, `55 VERIFYING`, `75 STAGED`, `80 INSTALLING`, `100 DONE` or
+`FAILED`); a download adds its own byte counts — `<done>` and `<total>` grow
+through the DOWNLOADING slice (5–55, byte-proportional) and `<eta>` carries
+whole seconds remaining from a rolling 3-second rate window, each `-1` when
+unknown. The host runs Get More installs on a worker thread, re-reads the
+record and paints a card with the phase, the byte counts and the ETA
+(`INSTALL EQUALIZER / DOWNLOADING · 12.3 of 35.2 MB · 2:41 remaining`), a bar
+and the number until the tool finishes, then restarts the guest with the same
+restart notice as before. Without `VPOD_PROGRESS_FILE` the tool behaves
+exactly as it did.
 
 ## vPod Play: silent boot, exit return, Expose full firmware
 

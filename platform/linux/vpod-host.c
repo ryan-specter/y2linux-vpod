@@ -406,6 +406,9 @@ typedef struct {
     /* Numeric install progress for Get More (staged by vpod-install-ctl). */
     int            gm_busy;          /* the install worker is running */
     int            gm_percent;       /* 0..100 */
+    long           gm_bytes_done;    /* -1 unknown (shared record field 3) */
+    long           gm_bytes_total;   /* -1 unknown (shared record field 4) */
+    int            gm_eta;           /* seconds left, -1 unknown (field 5) */
     char           gm_phase[48];
     char           gm_progress_path[1100];
     pthread_t      gm_tid;
@@ -442,6 +445,10 @@ typedef struct {
 } HostState;
 
 static int gm_view_row(const HostState *h, int idx, struct gm_row *out);
+
+/* Progress-record field formatters, defined beside gm_progress_read. */
+static void gm_bytes_line(const HostState *h, char *out, size_t cap);
+static void gm_eta_line(const HostState *h, char *out, size_t cap);
 
 static HostState g_host;
 
@@ -2457,8 +2464,18 @@ static void render_shell(HostState *h) {
         snprintf(line, sizeof line, "%s %.20s", gm_action_verb(h->gm_worker_action),
                  h->gm_worker_subject);
         draw_text(h->canvas, line, card.x, card.y + 12, 1, p->c[P_TEXT], card.w);
-        draw_text(h->canvas, h->gm_phase[0] ? h->gm_phase : "STARTING",
-                  card.x, card.y + 34, 1, p->c[P_TEXT_DIM], card.w);
+        {
+            /* Phase plus the byte counts and ETA the shared record carries
+             * (-1 when unknown): "DOWNLOADING · 12.3 of 35.2 MB · 2:41 remaining". */
+            char bytes[40], eta[24], sub[120];
+            gm_bytes_line(h, bytes, sizeof bytes);
+            gm_eta_line(h, eta, sizeof eta);
+            snprintf(sub, sizeof sub, "%s%s%s%s%s",
+                     h->gm_phase[0] ? h->gm_phase : "STARTING",
+                     bytes[0] ? " · " : "", bytes,
+                     eta[0] ? " · " : "", eta);
+            draw_text(h->canvas, sub, card.x, card.y + 34, 1, p->c[P_TEXT_DIM], card.w);
+        }
         VRect bar = { card.x + 8, card.y + 60, card.w - 16, 12 };
         fill_round_rect(h->canvas, bar, 4, p->c[P_PILL_EDGE], p->c[P_PILL_EDGE]);
         int fw = (bar.w - 2) * h->gm_percent / 100;
@@ -3850,20 +3867,46 @@ static void gm_finish_commit(HostState *h, const char *action, const char *subje
     }
 }
 
-/* Read the progress file vpod-install-ctl rewrites as it works. */
+/* Read the progress file vpod-install-ctl rewrites as it works. The shared
+ * record (docs/INSTALL-PROGRESS.md) is "<pct>\t<phase>\t<done>\t<total>\t<eta>";
+ * records from older installers without the numeric tail still parse. */
 static void gm_progress_read(HostState *h) {
     FILE *f = fopen(h->gm_progress_path, "r");
     if (!f) return;
-    char buf[160] = "";
+    char buf[200] = "";
     if (fgets(buf, sizeof buf, f)) {
-        int pct = -1;
+        int pct = -1, eta = -1;
+        long done = -1, total = -1;
         char phase[48] = "";
-        if (sscanf(buf, "%d\t%47[^\n\r]", &pct, phase) >= 1 && pct >= 0 && pct <= 100) {
+        int n = sscanf(buf, "%d\t%47[^\t\n]\t%ld\t%ld\t%d",
+                       &pct, phase, &done, &total, &eta);
+        if (n >= 1 && pct >= 0 && pct <= 100) {
             h->gm_percent = pct;
             if (phase[0]) snprintf(h->gm_phase, sizeof h->gm_phase, "%s", phase);
+            h->gm_bytes_done = (n >= 3) ? done : -1;
+            h->gm_bytes_total = (n >= 4) ? total : -1;
+            h->gm_eta = (n >= 5) ? eta : -1;
         }
     }
     fclose(f);
+}
+
+/* "12.3 of 35.2 MB" for the byte counts a download reported, "" when unknown. */
+static void gm_bytes_line(const HostState *h, char *out, size_t cap) {
+    out[0] = '\0';
+    if (h->gm_bytes_total >= 0 && h->gm_bytes_done >= 0) {
+        snprintf(out, cap, "%.1f of %.1f MB", h->gm_bytes_done / 1048576.0,
+                 h->gm_bytes_total / 1048576.0);
+    } else if (h->gm_bytes_done >= 0) {
+        snprintf(out, cap, "%.1f MB", h->gm_bytes_done / 1048576.0);
+    }
+}
+
+/* "2:41 remaining" from the record's eta seconds, "" when unknown. */
+static void gm_eta_line(const HostState *h, char *out, size_t cap) {
+    out[0] = '\0';
+    if (h->gm_eta >= 0)
+        snprintf(out, cap, "%d:%02d remaining", h->gm_eta / 60, h->gm_eta % 60);
 }
 
 /* The install worker: stage/remove/download, then apply into the drive. */
@@ -3946,6 +3989,9 @@ static void get_more_commit(HostState *h) {
     h->gm_worker_was_running = was_running;
     unlink(h->gm_progress_path);
     h->gm_percent = 0;
+    h->gm_bytes_done = -1;
+    h->gm_bytes_total = -1;
+    h->gm_eta = -1;
     snprintf(h->gm_phase, sizeof h->gm_phase, "STARTING");
     h->gm_done = 0;
     h->gm_rc = -1;
@@ -5923,6 +5969,16 @@ static int selftest_wave1(void) {
         g_host.gm_phase[0] = 0;
         gm_progress_read(&g_host);
         if (g_host.gm_percent != 45 || strcmp(g_host.gm_phase, "DOWNLOADING") != 0) return 224;
+        /* The shared 5-field record (docs/INSTALL-PROGRESS.md): byte counts
+         * and an ETA seconds value ride fields 3-5. */
+        write_file_atomic(g_host.gm_progress_path,
+                          "42\tDOWNLOADING\t12918456\t30408704\t161\n");
+        g_host.gm_bytes_done = -1;
+        g_host.gm_bytes_total = -1;
+        g_host.gm_eta = -1;
+        gm_progress_read(&g_host);
+        if (g_host.gm_percent != 42 || g_host.gm_bytes_done != 12918456
+                || g_host.gm_bytes_total != 30408704 || g_host.gm_eta != 161) return 226;
         g_host.gm_busy = 1;
         snprintf(g_host.gm_worker_action, sizeof g_host.gm_worker_action, "install");
         snprintf(g_host.gm_worker_subject, sizeof g_host.gm_worker_subject, "Equalizer");
