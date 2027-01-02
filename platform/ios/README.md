@@ -329,13 +329,16 @@ Play shelf awaits a game-exit event in the iOS runner bridge.
 
 ## Get More
 
-Controls > **Get More** (iPod Classic with RepriseOS) opens the same four
-catalog groups as the Mac and Android hosts — **Click-wheel Games**, **Games**,
-**Apps**, **Extensions** — from the RepriseOS extensions and homebrew
-catalogs, the vPod package catalog and the click-wheel games TSV. **Games**
-ends with **Install from File…** for a local unencrypted zip or `.ipg` bundle
-(a RepriseOS homebrew package, or a click-wheel bundle with no `.sinf` and DRM
-off). Y2-only and host-provided extensions (Wi-Fi, Bluetooth, radio, TV-out,
+Controls > **Get More** (iPod Classic with RepriseOS) opens the same catalog
+groups as the Mac and Android hosts — **Games**, **Apps**, **Extensions** —
+from the RepriseOS extensions and homebrew catalogs, the vPod package catalog
+and the click-wheel games TSV. **Games** is ONE combined list of RepriseOS
+homebrew games and click-wheel archive games sorted by name, and always ends
+with **Install from File…** for a local unencrypted zip or `.ipg` bundle (a
+RepriseOS homebrew package, or a click-wheel bundle with no `.sinf` and DRM
+off). When the catalog cannot be reached the list still opens with a note and
+Install from File… as the row that works. A store build lists RepriseOS
+homebrew games only; click-wheel games come from a file. Y2-only and host-provided extensions (Wi-Fi, Bluetooth, radio, TV-out,
 YouTube Music, power off, RepriseOS update, ExtDiag, Get More, Voice Memos,
 USB debug, iAP auth, battery percentage) are hidden.
 

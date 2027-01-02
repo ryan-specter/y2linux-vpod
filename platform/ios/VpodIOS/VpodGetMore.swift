@@ -1,10 +1,13 @@
 // VpodGetMore.swift: the host Get More menu for iOS.
 //
-// The same four catalog groups as the Mac and Android hosts (Click-wheel
-// Games, Games, Apps, Extensions), from the same catalogs (RepriseOS
-// extensions and homebrew, the vPod extension packages, and the click-wheel
-// games TSV). Games ends with Install from File… for a local unencrypted zip
-// or .ipg bundle. Y2-only and host-provided extensions are hidden.
+// The same catalog groups as the Mac and Android hosts: Games, Apps and
+// Extensions, from the same catalogs (RepriseOS extensions and homebrew, the
+// vPod extension packages, and the click-wheel games TSV). Games is ONE
+// combined list of RepriseOS homebrew and click-wheel archive games sorted by
+// name, and always ends with Install from File… for a local unencrypted zip
+// or .ipg bundle (the fallback when the catalog cannot be reached). A store
+// build lists RepriseOS homebrew games only. Y2-only and host-provided
+// extensions are hidden.
 //
 // Installs follow the restart-notice contract (docs/GUEST-RESTART-NOTICES.md):
 // the ask names the item before anything changes, the guest stops, the item
@@ -55,10 +58,30 @@ struct GetMoreError: LocalizedError {
 }
 
 enum GetMoreCatalog {
-    static let kinds: [(String, String)] = [
-        ("clickwheel", "Click-wheel Games"), ("game", "Games"),
-        ("app", "Apps"), ("extension", "Extensions"),
+    static let allKinds: [(String, String)] = [
+        ("game", "Games"), ("app", "Apps"), ("extension", "Extensions"),
     ]
+    /// A store build lists RepriseOS homebrew games only: click-wheel games
+    /// and everything else install from a file.
+    static var homebrewOnly: Bool {
+        #if VPOD_STORE_BUILD
+        return true
+        #else
+        return false
+        #endif
+    }
+    static var kinds: [(String, String)] {
+        homebrewOnly ? [("game", "Games")] : allKinds
+    }
+
+    /// One combined games list (RepriseOS homebrew + click-wheel archive)
+    /// sorted by name; the other groups list their own kind.
+    static func rows(_ items: [GetMoreItem], kind: String) -> [GetMoreItem] {
+        let matching = items.filter {
+            kind == "game" ? ($0.kind == "game" || $0.kind == "clickwheel") : $0.kind == kind
+        }
+        return matching.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
     /// Y2-only and host-provided extensions, hidden on this host.
     static let excluded: Set<String> = [
         "wifi", "bluetooth", "y2-radio", "y2-tvout", "usb-sync-charge", "youtube-music",
@@ -115,7 +138,9 @@ enum GetMoreCatalog {
     /// Load every catalog source; one failing source does not hide the rest.
     static func load(drive: URL) -> [GetMoreItem] {
         var items: [GetMoreItem] = []
-        if let root = fetchJSON(extCatalog) as? [String: Any],
+        let homebrewOnly = Self.homebrewOnly
+        if !homebrewOnly,
+           let root = fetchJSON(extCatalog) as? [String: Any],
            let exts = root["extensions"] as? [[String: Any]] {
             for e in exts {
                 guard let id = e["id"] as? String, safeId(id), !excluded.contains(id) else { continue }
@@ -145,6 +170,7 @@ enum GetMoreCatalog {
                 var kind = ((e["kind"] as? String) ?? "game").lowercased()
                 if kind == "homebrew-game" { kind = "game" }
                 guard kind == "game" || kind == "app" else { continue }
+                if homebrewOnly && kind != "game" { continue }
                 guard let pkg = e["package"] as? [String: Any],
                       let url = pkg["url"] as? String, url.hasPrefix("https://") else { continue }
                 let sha = ((pkg["sha256"] as? String) ?? "").lowercased()
@@ -155,7 +181,8 @@ enum GetMoreCatalog {
                                          url: url, sha256: sha, requires: ["homebrew"]))
             }
         }
-        if let root = fetchJSON(ownCatalog) as? [String: Any],
+        if !homebrewOnly,
+           let root = fetchJSON(ownCatalog) as? [String: Any],
            let exts = root["extensions"] as? [[String: Any]] {
             for e in exts {
                 guard let id = e["id"] as? String, safeId(id), !excluded.contains(id) else { continue }
@@ -176,7 +203,7 @@ enum GetMoreCatalog {
                 }
             }
         }
-        if let d = fetchData(clickwheelCatalog), let text = String(data: d, encoding: .utf8) {
+        if !homebrewOnly, let d = fetchData(clickwheelCatalog), let text = String(data: d, encoding: .utf8) {
             for line in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
                 let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
                 guard parts.count >= 9, parts[0] == "clickwheel" else { continue }
@@ -867,7 +894,7 @@ final class GetMoreListController: UITableViewController {
 
     private var rows: [GetMoreItem] {
         guard let kind else { return [] }
-        return items.filter { $0.kind == kind }
+        return GetMoreCatalog.rows(items, kind: kind)
     }
 
     private var showsInstallFile: Bool { kind == "game" }
@@ -890,7 +917,11 @@ final class GetMoreListController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         if kind == nil { return "Choose a catalog group" }
-        return rows.isEmpty && !showsInstallFile ? "Nothing in this group yet" : nil
+        if rows.isEmpty && !showsInstallFile { return "Nothing in this group yet" }
+        if rows.isEmpty && showsInstallFile {
+            return "The catalog could not be reached — check the network connection. Install from File… still works."
+        }
+        return nil
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -913,9 +944,11 @@ final class GetMoreListController: UITableViewController {
             }
         } else {
             let (k, title) = GetMoreCatalog.kinds[indexPath.row]
-            let n = items.filter { $0.kind == k }.count
+            let n = GetMoreCatalog.rows(items, kind: k).count
             content.text = title
-            content.secondaryText = "\(n) item\(n == 1 ? "" : "s")"
+            content.secondaryText = n == 0 && k == "game"
+                ? "Catalog unreachable — Install from File… available"
+                : "\(n) item\(n == 1 ? "" : "s")"
             cell.accessoryType = .disclosureIndicator
         }
         cell.contentConfiguration = content
@@ -966,10 +999,8 @@ final class VpodGetMoreController: NSObject, UIDocumentPickerDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 loading.dismiss(animated: true) {
-                    guard !items.isEmpty else {
-                        self.alert("The catalog is empty", "Check the network connection and try again.")
-                        return
-                    }
+                    // Even an unreachable catalog opens the list: Games always
+                    // offers Install from File… as the fallback.
                     self.catalog = items
                     let list = GetMoreListController(items: items, kind: nil)
                     list.onPick = { [weak self] item in self?.ask(item, localFile: nil) }
