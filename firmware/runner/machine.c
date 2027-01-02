@@ -40,6 +40,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <stdarg.h>
+#include <dirent.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -1403,6 +1405,621 @@ static void overlay_checkpoint(void) {
         fprintf(stderr, "vdisk: the written sectors are saved\n");
 }
 
+/* ---------- Gaming Extras: pause, save states and rewind ----------
+ * Contract: docs/GAMING-EXTRAS.md. The host owns the user's setting and the
+ * persistent slot folder: VPOD_GAMING_EXTRAS=1 turns the feature on,
+ * VPOD_GAMING_DIR is where a save state lives and VPOD_GAMING_GAME names the
+ * guest it belongs to. Commands arrive one per file: the host writes
+ * $RUNNER_TMP/gx.cmd.tmp and renames it to $RUNNER_TMP/gx.cmd, so the runner
+ * never reads half a command. The runner answers in $RUNNER_TMP/gx.state,
+ * rewritten atomically whenever something changed.
+ *
+ * A save state holds what a hibernation snapshot holds, in the runner's own
+ * build: CPU registers, the machine's registers, IRAM and DRAM. Only the
+ * Classic machine (s5l8702) carries a restorable register file here. The
+ * rewind ring keeps up to GX_MAX_FRAMES of those states in memory, page by
+ * page, sharing every 4 KB page that did not change, under a byte cap. */
+
+#define GX_MAGIC      0x31534756u      /* "VGS1" */
+#define GX_VERSION    1u
+#define GX_PAGE       4096u
+#define GX_GAME_MAX   64
+#define GX_MAX_FRAMES 64
+#define GX_HOLD_STEP_MS 70u
+#define GX_HT_SIZE    8192
+
+struct gx_hdr {
+    uint32_t magic, version;
+    char     build[32];
+    uint64_t guest_us;
+    uint32_t layout;
+    uint32_t cpu_len, side_len, iram_len, dram_len;
+    char     game[GX_GAME_MAX];
+};
+
+struct gx_cpu_state {
+    uint32_t r[16];
+    uint32_t cpsr;
+    struct vcpu v;
+};
+
+struct gx_region { uint8_t *p; size_t len, first, pages; };
+
+struct gx_page { uint8_t *p; uint64_t hash; uint32_t refs; uint16_t len; };
+
+struct gx_frame {
+    uint32_t *refs;                 /* page -> pool slot + 1, 0 = all zero */
+    struct gx_cpu_state cpu;
+    uint64_t guest_us;
+    size_t bytes;
+};
+
+static int gx_on = -1;              /* -1 not asked yet, 0 off, 1 on */
+static char gx_dir[512];
+static char gx_game[GX_GAME_MAX] = "classic";
+static unsigned gx_interval_ms = 1000;
+static size_t gx_cap_bytes = 48u << 20;
+static struct gx_cpu_state gx_cpu;
+static uint8_t *gx_side;
+static size_t gx_side_len;
+static struct gx_region gx_reg[4];
+static size_t gx_npages;
+
+static struct gx_frame gx_ring[GX_MAX_FRAMES];
+static int gx_ring_n;
+static size_t gx_ring_bytes;
+static int gx_cursor = -1;          /* frame shown while rewound; -1 = live */
+static int gx_paused, gx_hold, gx_step_pending;
+static uint64_t gx_pause_us, gx_next_cap_ns, gx_hold_next_ns, gx_step_until_ns;
+static unsigned gx_seq_last;
+static char gx_last[160] = "ready";
+static unsigned gx_last_cap_us;
+static int gx_state_dirty = 1;
+
+static struct gx_page *gx_pool;
+static size_t gx_pool_cap, gx_pool_live, gx_pool_bytes;
+static uint32_t *gx_free;
+static size_t gx_free_n, gx_free_cap;
+static int32_t gx_ht[GX_HT_SIZE];
+
+static const char *gx_tmpdir(void) {
+    const char *e = getenv("RUNNER_TMP");
+    return (e && *e) ? e : RUNNER_TMP;
+}
+
+static void gx_path(const char *name, char *out, size_t n) {
+    snprintf(out, n, "%s%s", gx_tmpdir(), name);
+}
+
+static void gx_set_last(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(gx_last, sizeof gx_last, fmt, ap);
+    va_end(ap);
+    gx_state_dirty = 1;
+}
+
+static size_t gx_pages_of(size_t len) { return (len + GX_PAGE - 1) / GX_PAGE; }
+
+static void gx_set_regions(void) {
+    size_t first = 0;
+    gx_reg[0].p = (uint8_t *)&gx_cpu; gx_reg[0].len = sizeof gx_cpu;
+    gx_reg[1].p = gx_side;            gx_reg[1].len = gx_side_len;
+    gx_reg[2].p = s5l8702_iram_ptr(); gx_reg[2].len = s5l8702_iram_len();
+    gx_reg[3].p = s5l8702_dram_ptr(); gx_reg[3].len = s5l8702_dram_len();
+    for (int k = 0; k < 4; k++) {
+        gx_reg[k].first = first;
+        gx_reg[k].pages = gx_reg[k].p ? gx_pages_of(gx_reg[k].len) : 0;
+        first += gx_reg[k].pages;
+    }
+    gx_npages = first;
+}
+
+static uint8_t *gx_page_ptr(size_t i, size_t *len) {
+    for (int k = 0; k < 4; k++) {
+        if (i >= gx_reg[k].first && i < gx_reg[k].first + gx_reg[k].pages) {
+            size_t off = (i - gx_reg[k].first) * GX_PAGE;
+            size_t n = gx_reg[k].len - off;
+            *len = n > GX_PAGE ? GX_PAGE : n;
+            return gx_reg[k].p + off;
+        }
+    }
+    *len = 0;
+    return NULL;
+}
+
+static uint64_t gx_hash(const uint8_t *p, size_t n) {
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+
+static void gx_ht_put(int slot) {
+    uint64_t h = gx_pool[slot].hash;
+    uint32_t k = (uint32_t)(h ^ (h >> 32)) & (GX_HT_SIZE - 1);
+    for (unsigned probe = 0; probe < GX_HT_SIZE; probe++) {
+        uint32_t j = (k + probe) & (GX_HT_SIZE - 1);
+        if (!gx_ht[j]) { gx_ht[j] = (int32_t)slot + 1; return; }
+    }
+}
+
+static void gx_pool_rebuild_ht(void) {
+    memset(gx_ht, 0, sizeof gx_ht);
+    for (size_t i = 0; i < gx_pool_live; i++)
+        if (gx_pool[i].p) gx_ht_put((int)i);
+}
+
+static int gx_pool_find(const uint8_t *p, size_t n, uint64_t h) {
+    uint32_t k = (uint32_t)(h ^ (h >> 32)) & (GX_HT_SIZE - 1);
+    for (unsigned probe = 0; probe < 24; probe++) {
+        uint32_t j = (k + probe) & (GX_HT_SIZE - 1);
+        int32_t s = gx_ht[j];
+        if (!s) return -1;
+        struct gx_page *pg = &gx_pool[s - 1];
+        if (pg->p && pg->hash == h && pg->len == (uint16_t)n && !memcmp(pg->p, p, n)) return s - 1;
+    }
+    return -1;
+}
+
+static int gx_pool_add(const uint8_t *p, size_t n, uint64_t h) {
+    size_t slot;
+    if (gx_free_n) slot = gx_free[--gx_free_n];
+    else {
+        if (gx_pool_live >= GX_HT_SIZE - 1) return -1;   /* refs stay inside the table */
+        if (gx_pool_live >= gx_pool_cap) {
+            size_t nc = gx_pool_cap ? gx_pool_cap * 2 : 256;
+            struct gx_page *np = realloc(gx_pool, nc * sizeof *np);
+            if (!np) return -1;
+            gx_pool = np;
+            gx_pool_cap = nc;
+        }
+        slot = gx_pool_live++;
+    }
+    uint8_t *cp = malloc(n);
+    if (!cp) return -1;
+    memcpy(cp, p, n);
+    gx_pool[slot].p = cp;
+    gx_pool[slot].hash = h;
+    gx_pool[slot].len = (uint16_t)n;
+    gx_pool[slot].refs = 1;
+    gx_pool_bytes += n;
+    return (int)slot;
+}
+
+static void gx_frame_release(struct gx_frame *f) {
+    if (!f || !f->refs) return;
+    for (size_t i = 0; i < gx_npages; i++) {
+        uint32_t r = f->refs[i];
+        if (!r) continue;
+        struct gx_page *pg = &gx_pool[r - 1];
+        if (pg->refs && --pg->refs == 0) {
+            gx_pool_bytes -= pg->len;
+            free(pg->p);
+            pg->p = NULL;
+            if (gx_free_n >= gx_free_cap) {
+                size_t nc = gx_free_cap ? gx_free_cap * 2 : 256;
+                uint32_t *nf = realloc(gx_free, nc * sizeof *nf);
+                if (nf) { gx_free = nf; gx_free_cap = nc; }
+            }
+            if (gx_free_n < gx_free_cap) gx_free[gx_free_n++] = r - 1;
+        }
+    }
+    free(f->refs);
+    f->refs = NULL;
+}
+
+static void gx_clear_ring(void) {
+    for (int i = 0; i < gx_ring_n; i++) gx_frame_release(&gx_ring[i]);
+    gx_ring_n = 0;
+    gx_ring_bytes = 0;
+    gx_cursor = -1;
+    gx_state_dirty = 1;
+}
+
+static void gx_drop_oldest(void) {
+    if (!gx_ring_n) return;
+    gx_ring_bytes -= gx_ring[0].bytes;
+    gx_frame_release(&gx_ring[0]);
+    memmove(&gx_ring[0], &gx_ring[1], (size_t)(gx_ring_n - 1) * sizeof gx_ring[0]);
+    gx_ring_n--;
+    if (gx_cursor > 0) gx_cursor--;
+}
+
+static void gx_drop_newest(void) {
+    if (!gx_ring_n) return;
+    gx_ring_n--;
+    gx_ring_bytes -= gx_ring[gx_ring_n].bytes;
+    gx_frame_release(&gx_ring[gx_ring_n]);
+}
+
+static int gx_capture(const struct arm_cpu *c, const struct vcpu *v) {
+    if (gx_on != 1 || !gx_side) return -1;
+    for (int i = 0; i < 16; i++) gx_cpu.r[i] = c->r[i];
+    gx_cpu.cpsr = c->cpsr;
+    gx_cpu.v = *v;
+    if (s5l8702_state_save(gx_side, gx_side_len) != 0) return -1;
+    gx_set_regions();
+    struct gx_frame f;
+    memset(&f, 0, sizeof f);
+    f.refs = calloc(gx_npages, sizeof *f.refs);
+    if (!f.refs) return -1;
+    f.cpu = gx_cpu;
+    f.guest_us = cpu_guest_time_us();
+    gx_pool_rebuild_ht();
+    const struct gx_frame *prev = gx_ring_n ? &gx_ring[gx_ring_n - 1] : NULL;
+    uint64_t t0 = host_ns();
+    size_t pool_before = gx_pool_bytes;
+    for (size_t i = 0; i < gx_npages; i++) {
+        size_t n;
+        uint8_t *p = gx_page_ptr(i, &n);
+        if (!p || !n) continue;
+        if (prev && prev->refs[i]) {
+            struct gx_page *pg = &gx_pool[prev->refs[i] - 1];
+            if (pg->p && pg->len == n && !memcmp(pg->p, p, n)) {
+                pg->refs++;
+                f.refs[i] = prev->refs[i];
+                continue;
+            }
+        }
+        size_t j = 0;
+        while (j < n && p[j] == 0) j++;
+        if (j == n) continue;                       /* all zero: no pool page */
+        uint64_t h = gx_hash(p, n);
+        int slot = gx_pool_find(p, n, h);
+        if (slot >= 0) {
+            gx_pool[slot].refs++;
+            f.refs[i] = (uint32_t)slot + 1;
+            continue;
+        }
+        slot = gx_pool_add(p, n, h);
+        if (slot < 0) { gx_frame_release(&f); gx_set_last("rewind capture failed: out of memory"); return -1; }
+        gx_ht_put(slot);
+        f.refs[i] = (uint32_t)slot + 1;
+    }
+    gx_last_cap_us = (unsigned)((host_ns() - t0) / 1000ull);
+    f.bytes = gx_npages * sizeof *f.refs + (gx_pool_bytes - pool_before);
+    if (gx_ring_n == GX_MAX_FRAMES) gx_drop_oldest();
+    gx_ring[gx_ring_n++] = f;
+    gx_ring_bytes += f.bytes;
+    while (gx_ring_bytes > gx_cap_bytes && gx_ring_n > 1) gx_drop_oldest();
+    gx_state_dirty = 1;
+    return 0;
+}
+
+static int gx_apply_frame(int idx, struct arm_cpu *c, struct vcpu *v) {
+    if (idx < 0 || idx >= gx_ring_n) return -1;
+    struct gx_frame *f = &gx_ring[idx];
+    gx_set_regions();
+    for (size_t i = 0; i < gx_npages; i++) {
+        size_t n;
+        uint8_t *p = gx_page_ptr(i, &n);
+        if (!p) continue;
+        uint32_t r = f->refs[i];
+        if (!r) { if (n) memset(p, 0, n); }
+        else if (gx_pool[r - 1].p) memcpy(p, gx_pool[r - 1].p, n);
+    }
+    for (int i = 0; i < 16; i++) c->r[i] = f->cpu.r[i];
+    c->cpsr = f->cpu.cpsr & VCPU_HOST_MASK;
+    *v = f->cpu.v;
+    if (s5l8702_state_load(gx_side, gx_side_len) != 0) return -1;
+    cpu_set_guest_time_us(f->guest_us);
+    gx_pause_us = f->guest_us;
+    if (s5l8702_enabled()) s5l8702_frame_poll(f->guest_us + 20000ull);
+    gx_state_dirty = 1;
+    return 0;
+}
+
+/* ---- save state slots ---- */
+
+static int gx_slot_path(const char *slot, char *out, size_t n) {
+    size_t k = 0;
+    if (!slot || !*slot) return -1;
+    for (const char *p = slot; *p; p++, k++) {
+        char ch = *p;
+        int ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_';
+        if (!ok || k >= 24) return -1;
+    }
+    snprintf(out, n, "%s/%s.vgs", gx_dir, slot);
+    return 0;
+}
+
+static int gx_space_ok(uint64_t need) {
+    struct statvfs st;
+    if (statvfs(gx_dir, &st) != 0) return 0;
+    return (uint64_t)st.f_bavail * (uint64_t)st.f_frsize >= need;
+}
+
+static int gx_write_slot(const char *slot, const struct arm_cpu *c, const struct vcpu *v) {
+    char path[768], tmp[800];
+    if (gx_slot_path(slot, path, sizeof path) != 0) { gx_set_last("save failed: bad slot name"); return -1; }
+    if (s5l8702_state_save(gx_side, gx_side_len) != 0) { gx_set_last("save failed: no state"); return -1; }
+    size_t iram_len = s5l8702_iram_len(), dram_len = s5l8702_dram_len();
+    uint64_t need = (uint64_t)sizeof(struct gx_hdr) + sizeof gx_cpu + gx_side_len + iram_len + dram_len;
+    if (!gx_space_ok(need + (8ull << 20))) { gx_set_last("save failed: %llu MB free", (unsigned long long)(need >> 20)); return -1; }
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) { gx_set_last("save failed: cannot write %s", gx_dir); return -1; }
+    struct gx_cpu_state cpu;
+    memset(&cpu, 0, sizeof cpu);
+    for (int i = 0; i < 16; i++) cpu.r[i] = c->r[i];
+    cpu.cpsr = c->cpsr;
+    cpu.v = *v;
+    struct gx_hdr h;
+    memset(&h, 0, sizeof h);
+    h.magic = GX_MAGIC;
+    h.version = GX_VERSION;
+    memcpy(h.build, g_build, sizeof h.build);
+    h.guest_us = cpu_guest_time_us();
+    h.layout = vdisk_sectors();
+    h.cpu_len = (uint32_t)sizeof cpu;
+    h.side_len = (uint32_t)gx_side_len;
+    h.iram_len = (uint32_t)iram_len;
+    h.dram_len = (uint32_t)dram_len;
+    snprintf(h.game, sizeof h.game, "%s", gx_game);
+    int bad = fwrite(&h, sizeof h, 1, f) != 1 ||
+              fwrite(&cpu, sizeof cpu, 1, f) != 1 ||
+              fwrite(gx_side, 1, gx_side_len, f) != gx_side_len ||
+              fwrite(s5l8702_iram_ptr(), 1, iram_len, f) != iram_len ||
+              fwrite(s5l8702_dram_ptr(), 1, dram_len, f) != dram_len;
+    if (fflush(f) != 0 || fsync(fileno(f)) != 0) bad = 1;
+    if (fclose(f) != 0) bad = 1;
+    if (bad || rename(tmp, path) != 0) { unlink(tmp); gx_set_last("save failed: write error"); return -1; }
+    gx_set_last("saved %s", slot);
+    return 0;
+}
+
+static int gx_read_slot(const char *slot, struct arm_cpu *c, struct vcpu *v) {
+    char path[768];
+    if (gx_slot_path(slot, path, sizeof path) != 0) { gx_set_last("load failed: bad slot name"); return -1; }
+    FILE *f = fopen(path, "rb");
+    if (!f) { gx_set_last("load failed: no slot %s", slot); return -1; }
+    struct gx_hdr h;
+    if (fread(&h, sizeof h, 1, f) != 1 || h.magic != GX_MAGIC) { fclose(f); gx_set_last("load failed: not a save state"); return -1; }
+    if (h.version != GX_VERSION) { fclose(f); gx_set_last("load failed: state version %u, this is %u", h.version, GX_VERSION); return -1; }
+    if (memcmp(h.build, g_build, sizeof h.build) != 0) { fclose(f); gx_set_last("load failed: saved by another runner build"); return -1; }
+    if (h.layout != vdisk_sectors()) { fclose(f); gx_set_last("load failed: saved for another drive"); return -1; }
+    if (strncmp(h.game, gx_game, GX_GAME_MAX) != 0) { fclose(f); gx_set_last("load failed: saved for another guest"); return -1; }
+    size_t iram_len = s5l8702_iram_len(), dram_len = s5l8702_dram_len();
+    if (h.cpu_len != sizeof(struct gx_cpu_state) || h.side_len != gx_side_len ||
+        h.iram_len != iram_len || h.dram_len != dram_len) {
+        fclose(f);
+        gx_set_last("load failed: state size differs from this runner");
+        return -1;
+    }
+    struct gx_cpu_state cpu;
+    int bad = fread(&cpu, sizeof cpu, 1, f) != 1 ||
+              fread(gx_side, 1, gx_side_len, f) != gx_side_len ||
+              fread(s5l8702_iram_ptr(), 1, iram_len, f) != iram_len ||
+              fread(s5l8702_dram_ptr(), 1, dram_len, f) != dram_len;
+    fclose(f);
+    if (bad) { gx_set_last("load failed: truncated state"); return -1; }
+    for (int i = 0; i < 16; i++) c->r[i] = cpu.r[i];
+    c->cpsr = cpu.cpsr & VCPU_HOST_MASK;
+    *v = cpu.v;
+    if (s5l8702_state_load(gx_side, gx_side_len) != 0) { gx_set_last("load failed: state not usable"); return -1; }
+    gx_clear_ring();
+    cpu_set_guest_time_us(h.guest_us);
+    gx_pause_us = h.guest_us;
+    if (s5l8702_enabled()) s5l8702_frame_poll(h.guest_us + 20000ull);
+    gx_set_last("loaded %s", slot);
+    return 0;
+}
+
+/* ---- commands, state file, pause loop ---- */
+
+static void gx_slots_list(char *out, size_t n) {
+    DIR *d = opendir(gx_dir);
+    out[0] = 0;
+    if (!d) return;
+    char names[9][25];
+    int cn = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && cn < 9) {
+        size_t l = strlen(e->d_name);
+        if (l < 5 || strcmp(e->d_name + l - 4, ".vgs") != 0 || l - 4 > 24) continue;
+        snprintf(names[cn], sizeof names[cn], "%.*s", (int)(l - 4), e->d_name);
+        cn++;
+    }
+    closedir(d);
+    for (int i = 1; i < cn; i++) {
+        char t[25];
+        memcpy(t, names[i], sizeof t);
+        int j = i - 1;
+        while (j >= 0 && strcmp(names[j], t) > 0) { memcpy(names[j + 1], names[j], sizeof t); j--; }
+        memcpy(names[j + 1], t, sizeof t);
+    }
+    size_t off = 0;
+    for (int i = 0; i < cn && off + 26 < n; i++)
+        off += (size_t)snprintf(out + off, n - off, "%s%s", i ? "," : "", names[i]);
+}
+
+static void gx_write_state(void) {
+    gx_state_dirty = 0;
+    char tmp[700], dst[700], slots[256];
+    gx_path("gx.state.tmp", tmp, sizeof tmp);
+    gx_path("gx.state", dst, sizeof dst);
+    gx_slots_list(slots, sizeof slots);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    fprintf(f, "enabled=1\npaused=%d\nseq=%u\nlast=%s\ngame=%s\ninterval_ms=%u\n"
+               "rewind_frames=%d\nrewind_bytes=%zu\nrewind_span_ms=%d\ncapture_us=%u\n"
+               "guest_us=%llu\npause_us=%llu\nslots=%s\n",
+            gx_paused ? 1 : 0, gx_seq_last, gx_last, gx_game, gx_interval_ms,
+            gx_ring_n, gx_ring_bytes, gx_ring_n * (int)gx_interval_ms, gx_last_cap_us,
+            (unsigned long long)cpu_guest_time_us(), (unsigned long long)gx_pause_us, slots);
+    fclose(f);
+    if (rename(tmp, dst) != 0) unlink(tmp);
+}
+
+static void gx_pause_now(struct arm_cpu *c, struct vcpu *v) {
+    (void)c; (void)v;
+    if (gx_paused) return;
+    gx_pause_us = cpu_guest_time_us();
+    gx_paused = 1;
+    gx_hold = 0;
+    gx_cursor = -1;
+    gx_set_last("paused");
+}
+
+static void gx_resume(struct arm_cpu *c, struct vcpu *v) {
+    (void)c; (void)v;
+    if (!gx_paused) return;
+    if (gx_cursor >= 0) {
+        while (gx_ring_n > gx_cursor + 1) gx_drop_newest();
+        gx_cursor = -1;
+    }
+    cpu_set_guest_time_us(gx_pause_us);
+    gx_paused = 0;
+    gx_hold = 0;
+    gx_step_pending = 0;
+    gx_next_cap_ns = host_ns() + (uint64_t)gx_interval_ms * 1000000ull;
+    gx_set_last("resumed");
+}
+
+static void gx_step_back(struct arm_cpu *c, struct vcpu *v) {
+    if (!gx_paused) {
+        gx_pause_now(c, v);
+        gx_capture(c, v);
+        gx_cursor = gx_ring_n - 1;
+    }
+    if (gx_cursor < 0) gx_cursor = gx_ring_n - 1;
+    if (gx_cursor <= 0) { gx_set_last("rewind: at oldest"); return; }
+    gx_cursor--;
+    if (gx_apply_frame(gx_cursor, c, v) == 0) gx_set_last("rewind");
+}
+
+static void gx_step_fwd(struct arm_cpu *c, struct vcpu *v) {
+    if (!gx_paused) { gx_set_last("step: not paused"); return; }
+    if (gx_cursor >= 0 && gx_cursor < gx_ring_n - 1) {
+        gx_cursor++;
+        if (gx_apply_frame(gx_cursor, c, v) == 0) gx_set_last("rewind fwd");
+        return;
+    }
+    gx_cursor = -1;
+    cpu_set_guest_time_us(gx_pause_us);
+    gx_paused = 0;
+    gx_hold = 0;
+    gx_step_pending = 1;
+    gx_step_until_ns = host_ns() + (uint64_t)gx_interval_ms * 1000000ull;
+    gx_next_cap_ns = gx_step_until_ns;
+    gx_set_last("step");
+}
+
+static void gx_command(char *line, struct arm_cpu *c, struct vcpu *v) {
+    char *p = line;
+    unsigned long seq = strtoul(p, &p, 10);
+    if (seq && seq <= (unsigned long)gx_seq_last) return;
+    gx_seq_last = (unsigned)(seq ? seq : (unsigned long)gx_seq_last + 1);
+    while (*p == ' ' || *p == '\t') p++;
+    char verb[24] = "", arg[64] = "";
+    int n = sscanf(p, "%23s %63s", verb, arg);
+    if (n < 1) return;
+    if (!strcmp(verb, "pause")) gx_pause_now(c, v);
+    else if (!strcmp(verb, "resume")) gx_resume(c, v);
+    else if (!strcmp(verb, "save")) gx_write_slot(arg, c, v);
+    else if (!strcmp(verb, "load")) gx_read_slot(arg, c, v);
+    else if (!strcmp(verb, "delete")) {
+        char path[768];
+        if (gx_slot_path(arg, path, sizeof path) == 0 && unlink(path) == 0) gx_set_last("deleted %s", arg);
+        else gx_set_last("delete failed: no slot %s", arg);
+    } else if (!strcmp(verb, "rewind")) {
+        if (!strcmp(arg, "on")) {
+            if (!gx_paused) { gx_pause_now(c, v); gx_capture(c, v); gx_cursor = gx_ring_n - 1; }
+            gx_hold = 1;
+            gx_hold_next_ns = host_ns();
+            gx_set_last("rewinding");
+        } else if (!strcmp(arg, "off")) {
+            if (gx_hold) gx_set_last("rewound");
+            gx_hold = 0;
+        } else if (!strcmp(arg, "back")) gx_step_back(c, v);
+        else if (!strcmp(arg, "fwd")) gx_step_fwd(c, v);
+    }
+    gx_state_dirty = 1;
+}
+
+static void gx_read_cmd(struct arm_cpu *c, struct vcpu *v) {
+    char path[600];
+    gx_path("gx.cmd", path, sizeof path);
+    struct stat st;
+    if (stat(path, &st) != 0) return;
+    char line[160];
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    if (!fgets(line, sizeof line, f)) line[0] = 0;
+    fclose(f);
+    unlink(path);
+    if (line[0]) gx_command(line, c, v);
+}
+
+static void gx_pause_loop(const struct arm_cpu *c0, const struct vcpu *v0) {
+    struct arm_cpu *c = (struct arm_cpu *)c0;
+    struct vcpu *v = (struct vcpu *)v0;
+    gx_next_cap_ns = 0;
+    while (gx_paused && !g_hibernate) {
+        gx_read_cmd(c, v);
+        if (!gx_paused) break;
+        if (gx_hold) {
+            uint64_t now = host_ns();
+            if (now >= gx_hold_next_ns) {
+                gx_hold_next_ns = now + (uint64_t)GX_HOLD_STEP_MS * 1000000ull;
+                if (gx_cursor > 0) { gx_cursor--; gx_apply_frame(gx_cursor, c, v); }
+                else if (gx_cursor == 0) gx_set_last("rewind: at oldest");
+            }
+        }
+        if (gx_state_dirty) gx_write_state();
+        usleep(2000);
+    }
+    if (gx_state_dirty) gx_write_state();
+}
+
+static int gx_init(void) {
+    if (gx_on >= 0) return gx_on;
+    gx_on = 0;
+    const char *e = getenv("VPOD_GAMING_EXTRAS");
+    if (!e || !atoi(e)) return 0;
+    if (!s5l8702_enabled()) return 0;       /* only the Classic machine restores its registers */
+    const char *d = getenv("VPOD_GAMING_DIR");
+    if (!d || !*d) return 0;
+    snprintf(gx_dir, sizeof gx_dir, "%s", d);
+    const char *g = getenv("VPOD_GAMING_GAME");
+    if (g && *g) snprintf(gx_game, sizeof gx_game, "%s", g);
+    const char *iv = getenv("VPOD_REWIND_INTERVAL_MS");
+    if (iv && atoi(iv) >= 100) gx_interval_ms = (unsigned)atoi(iv);
+    const char *mb = getenv("VPOD_REWIND_MB");
+    if (mb && atoi(mb) > 0) gx_cap_bytes = (size_t)atoi(mb) << 20;
+    gx_side_len = s5l8702_state_size();
+    gx_side = malloc(gx_side_len);
+    if (!gx_side) return 0;
+    gx_set_regions();
+    gx_on = 1;
+    fprintf(stderr, "gaming: on (dir %s, game %s, rewind %u ms, cap %zu MB)\n",
+            gx_dir, gx_game, gx_interval_ms, gx_cap_bytes >> 20);
+    gx_state_dirty = 1;
+    return 1;
+}
+
+static void gx_poll(const struct arm_cpu *c0, const struct vcpu *v0) {
+    struct arm_cpu *c = (struct arm_cpu *)c0;
+    struct vcpu *v = (struct vcpu *)v0;
+    gx_read_cmd(c, v);
+    if (gx_paused) gx_pause_loop(c, v);
+    if (!gx_paused) {
+        uint64_t now = host_ns();
+        if (gx_step_pending) {
+            if (now >= gx_step_until_ns) {
+                gx_step_pending = 0;
+                gx_pause_now(c, v);
+                gx_capture(c, v);
+                gx_pause_loop(c, v);
+            }
+        } else if (now >= gx_next_cap_ns) {
+            gx_capture(c, v);
+            gx_next_cap_ns = now + (uint64_t)gx_interval_ms * 1000000ull;
+        }
+    }
+    if (gx_state_dirty) gx_write_state();
+}
+
 /* HOUSE_PROF=1: where mach_housekeeping() spends host time. Unlike
  * TICK_PROF's single house figure this splits the calls so the hot one is
  * named. Off by default; one clock read costs ~0.5 us here. */
@@ -1419,6 +2036,7 @@ void mach_housekeeping(const struct arm_cpu *c, const struct vcpu *v) {
     static const char *names[10] = { "poll", "serial", "usb", "overlay", "video",
                                      "frame", "wheel", "volume", "power", "other" };
     uint64_t ht0 = 0, ht = 0;
+    if (gx_init()) gx_poll(c, v);
     if (hprof < 0) hprof = getenv("HOUSE_PROF") != NULL;
     if (hprof) ht = ht0 = house_prof_ns();
     poll_input();
