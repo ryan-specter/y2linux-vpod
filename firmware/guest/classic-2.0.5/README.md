@@ -66,8 +66,9 @@ SDK 2.6 set no longer loads. `extensions/` holds:
   set: the iPod's own Extras > Screen Lock does that job, and an owner who wants
   it installs it from Get More...;
 - **our own** `better-keyboard`, `wifi`, `bluetooth`, `voice-memos`,
-  `youtube-music`, `iridium-credits-help` (Settings → Help & Credits,
-  next to About), `reprise-update` (Settings → Update RepriseOS, which asks
+  `youtube-music`, `credits-help` (Settings → Help / Credits, directly below
+  CFW Info, with CFW Info's icon and pane; the page holds short help lines and
+  the credits), `reprise-update` (Settings → Update RepriseOS, which asks
   the Iridium menu to fetch a newer release; see `docs/CLASSIC-REPRISE.md`),
   `power-off` (Settings → Power Off: the guest shows Powering Off, then the
   host stops the iPod, unmounts, and turns the Y2 off) and `extension-manager`
