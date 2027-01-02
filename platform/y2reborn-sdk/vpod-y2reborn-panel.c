@@ -204,6 +204,14 @@ static int write_file(const char *path, const char *data) {
     return 0;
 }
 
+static int write_file_bytes(const char *path, const void *data, size_t len) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    int ok = (fwrite(data, 1, len, f) == len) ? 0 : -1;
+    if (fclose(f) != 0) ok = -1;
+    return ok;
+}
+
 static char *trim(char *s) {
     while (*s && isspace((unsigned char)*s)) s++;
     char *e = s + strlen(s);
@@ -250,6 +258,9 @@ struct app {
     char gx_last[48], gx_slots[128];
     unsigned gx_seq;
     int prog_pct, prog_error;
+    long long prog_bytes_done, prog_bytes_total;
+    int prog_eta_sec;
+    char prog_file[600];
     char prog_title[128], prog_note[128];
     char mode[16];
     int cap_fm, cap_usb;
@@ -259,6 +270,7 @@ struct app {
     int guest_has_frame;
     uint16_t guest[GUEST_W * GUEST_H];
     int guest_life;         /* GAME_LIFE state from IPE1 kind 7, if sent */
+    int clicker_on;         /* CLICKER state from IPE1 kind 8 (default 1) */
     long seq;
 };
 
@@ -392,10 +404,34 @@ static void set_gx_on(int on) {
     write_file(p, A.gx_on ? "1\n" : "0\n");
 }
 
+static void parse_progress_file(void) {
+    if (!A.prog_file[0]) return;
+    char *raw = read_all(A.prog_file);
+    if (!raw) return;
+    int pct = -1, eta = -1;
+    long long done = -1, total = -1;
+    char phase[64] = "";
+    int n = sscanf(raw, "%d\t%63[^\t\r\n]\t%lld\t%lld\t%d",
+                   &pct, phase, &done, &total, &eta);
+    free(raw);
+    if (n < 1 || pct < 0 || pct > 100) return;
+    A.prog_pct = pct;
+    if (phase[0]) snprintf(A.prog_note, sizeof A.prog_note, "%s", phase);
+    if (n >= 3) A.prog_bytes_done = done;
+    if (n >= 4) A.prog_bytes_total = total;
+    if (n >= 5) A.prog_eta_sec = eta;
+}
+
 /* Run the install-ctl with a simple "start\n" stop token stream. */
 static int run_ctl(const char *arg1, const char *arg2, const char *arg3) {
     char cmd[1024];
-    snprintf(cmd, sizeof cmd, "%s %s %s %s", A.ctl, arg1, arg2 ? arg2 : "", arg3 ? arg3 : "");
+    A.prog_bytes_done = -1;
+    A.prog_bytes_total = -1;
+    A.prog_eta_sec = -1;
+    snprintf(A.prog_file, sizeof A.prog_file, "%s/install-progress", A.state_dir);
+    unlink(A.prog_file);
+    setenv("VPOD_PROGRESS_FILE", A.prog_file, 1);
+    snprintf(cmd, sizeof cmd, "%s %s %s %s 2>&1", A.ctl, arg1, arg2 ? arg2 : "", arg3 ? arg3 : "");
     FILE *p = popen(cmd, "r");
     if (!p) return 1;
     char line[1024];
@@ -422,6 +458,7 @@ static int run_ctl(const char *arg1, const char *arg2, const char *arg3) {
         }
     }
     int rc = pclose(p);
+    parse_progress_file();
     return WIFEXITED(rc) ? WEXITSTATUS(rc) : 1;
 }
 
@@ -490,9 +527,9 @@ static void write_play_request(const char *game_id) {
     snprintf(ud, sizeof ud, "%s/Reprise/Data/Extensions/usb-debug/.settings", A.drive);
     mkdirs(ud);
     snprintf(f, sizeof f, "%s/0003", ud);
-    write_file(f, "\x01\x04\x01\x00\x00\x00");
+    write_file_bytes(f, "\x01\x04\x01\x00\x00\x00", 6);
     snprintf(f, sizeof f, "%s/0002", ud);
-    write_file(f, "\x01\x04\x00\x00\x00\x00");
+    write_file_bytes(f, "\x01\x04\x00\x00\x00\x00", 6);
 }
 
 /* ---------- rendering ---------- */
@@ -812,7 +849,29 @@ static void draw_progress(void) {
     snprintf(pct, sizeof pct, "%d%%", A.prog_pct);
     text(PANEL_W - 24 - text_w(pct, 2), 70, pct, 2, A.prog_error ? C_RED : C_ACCENT);
     text_fit(24, 150, PANEL_W - 48, A.prog_note, 1, A.prog_error ? C_RED : C_MUTED);
-    if (A.status[0]) text_fit(24, 176, PANEL_W - 48, A.status, 1, A.prog_error ? C_RED : C_WARM);
+    if (!A.prog_error && (A.prog_bytes_done >= 0 || A.prog_eta_sec >= 0)) {
+        char detail[128] = "";
+        size_t off = 0;
+        if (A.prog_bytes_done >= 0 && A.prog_bytes_total >= 0) {
+            off += (size_t)snprintf(detail + off, sizeof detail - off, "%.1f of %.1f MB",
+                                    (double)A.prog_bytes_done / 1048576.0,
+                                    (double)A.prog_bytes_total / 1048576.0);
+        } else if (A.prog_bytes_done >= 0) {
+            off += (size_t)snprintf(detail + off, sizeof detail - off, "%.1f MB",
+                                    (double)A.prog_bytes_done / 1048576.0);
+        }
+        if (A.prog_eta_sec >= 0) {
+            int h = A.prog_eta_sec / 3600;
+            int m = (A.prog_eta_sec % 3600) / 60;
+            int s = A.prog_eta_sec % 60;
+            if (off > 0 && off < sizeof detail)
+                off += (size_t)snprintf(detail + off, sizeof detail - off, "  -  ");
+            if (h > 0) snprintf(detail + off, sizeof detail - off, "%d:%02d:%02d remaining", h, m, s);
+            else snprintf(detail + off, sizeof detail - off, "%d:%02d remaining", m, s);
+        }
+        if (detail[0]) text_fit(24, 166, PANEL_W - 48, detail, 1, C_MUTED);
+    }
+    if (A.status[0]) text_fit(24, 186, PANEL_W - 48, A.status, 1, A.prog_error ? C_RED : C_WARM);
     chrome_footer("Menu returns to Play    -    working, never a silent stall");
 }
 
@@ -962,6 +1021,7 @@ static void key_select(void) {
             snprintf(A.prog_title, sizeof A.prog_title, "%s", made);
             A.guest_has_frame = 0;
             A.guest_life = 0;
+            A.clicker_on = 1;
             A.guest_visible = 0;
             go(SC_GUEST);
         }
@@ -1101,6 +1161,8 @@ static void parse_stream(const unsigned char *buf, size_t n, size_t *carry,
                     A.guest_visible = 0;
                     if (A.screen == SC_GUEST) { go(SC_PLAY); load_games(); }
                 }
+            } else if (kind == 8) { /* CLICKER: 0 silences wheel haptics/ring drag */
+                A.clicker_on = val ? 1 : 0;
             }
             off += 16;
         } else {
@@ -1164,6 +1226,10 @@ int main(int argc, char **argv) {
         }
     }
     app_paths();
+    A.clicker_on = 1;
+    A.prog_bytes_done = -1;
+    A.prog_bytes_total = -1;
+    A.prog_eta_sec = -1;
     A.play_mode = (getenv("VPOD_PLAY") && strcmp(getenv("VPOD_PLAY"), "1") == 0) ? 1 : 0;
     load_games();
     load_gx();

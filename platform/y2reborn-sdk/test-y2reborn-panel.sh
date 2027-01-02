@@ -121,7 +121,14 @@ req=$(cat "$tmp/drive/Reprise/Data/Extensions/play-launcher/request" 2>/dev/null
 [ -n "$req" ] || fail "Select on a game did not stage the play-launcher request"
 [ -f "$tmp/drive/Reprise/Data/Extensions/usb-debug/.settings/0003" ] ||
     fail "Play launch did not seed the usb-debug settings"
-echo "PASS: Play shelf selection, launch request and USB-debug seeding ($req)"
+python3 - "$tmp/drive/Reprise/Data/Extensions/usb-debug/.settings" <<'PY'
+import sys
+from pathlib import Path
+ud = Path(sys.argv[1])
+assert (ud / "0003").read_bytes() == b"\x01\x04\x01\x00\x00\x00", (ud / "0003").read_bytes()
+assert (ud / "0002").read_bytes() == b"\x01\x04\x00\x00\x00\x00", (ud / "0002").read_bytes()
+PY
+echo "PASS: Play shelf selection, launch request and exact 6-byte USB-debug seeding ($req)"
 
 # 4. Get More: Select stages and applies the item through the Reborn bridge.
 : > "$tmp/ctl.log"

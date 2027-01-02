@@ -236,3 +236,22 @@ for this host (implemented / partial / excluded-by-hardware with reasons).
   inside a Y2Reborn / Y2Linux Beta 10 SDK runtime (upstream SDK schema is not
   yet published in local checkouts). No upstream PRs were opened; `origin/y1`
   was not touched.
+
+## Cross-platform parity pass (2027-01-02)
+
+- **Fixed:** `vpod-y2reborn-panel.c` `write_play_request()` previously called
+  `write_file()` (`strlen`) on binary `usb-debug/.settings/0003` and `0002`,
+  truncating both 6-byte records at the first NUL byte; switched to
+  `write_file_bytes(..., 6)` and asserted exact 6-byte contents in
+  `test-y2reborn-panel.sh`.
+- **Added:** `EVENT_CLICKER` (IPE1 kind 8) state handling (initialized to 1)
+  and `VPOD_PROGRESS_FILE` parsing/bytes/ETA rendering in
+  `vpod-y2reborn-panel.c`; shared atomic 5-field `VPOD_PROGRESS_FILE` records
+  (`download_to` with 3 s rolling ETA, `STAGED`/`DONE`), single-level
+  nested-zip unwrap (`_unwrap_nested_zip`), Rockbox fork backup with
+  `backup.json` before `--apply`/`--update-reprise`, and store Doom-to-Freedoom
+  display rename in `vpod-y2reborn-install-ctl`; plus the shared DMAC
+  non-overlapping RAM `memcpy` fast path in `firmware/runner/s5l8702.c` and
+  its test in `firmware/poc/tests/test-s5l8702.c`.
+- **Not verified on Y2 hardware:** live runner boot, Y2Reborn SDK runtime
+  launch, live GitHub downloads, and physical wheel/haptic feedback.

@@ -100,26 +100,107 @@ def ensure_dirs() -> None:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def progress(kind: str, item_id: str, done: int, total: int, note: str = "") -> None:
+def _stderr_progress(kind: str, item_id: str, done: int, total: int, note: str = "") -> None:
     """One numeric progress line on stderr for the Reborn panel's progress bar."""
     sys.stderr.write(f"PROGRESS\t{kind}\t{item_id}\t{done}\t{total}\t{note}\n")
     sys.stderr.flush()
 
 
-def download_to(dst: Path, url: str, kind: str, item_id: str, timeout: int = 120) -> None:
-    """Fetch url into dst, streaming so the panel can show progress."""
+def progress(percent: int, phase: str, done: int = -1, total: int = -1, eta: int = -1) -> None:
+    """Write the shared atomic 5-field VPOD_PROGRESS_FILE record when set."""
+    pf = os.environ.get("VPOD_PROGRESS_FILE", "")
+    if not pf:
+        return
+    pct = max(0, min(100, int(percent)))
+    p = Path(pf)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text(f"{pct}\t{phase}\t{int(done)}\t{int(total)}\t{int(eta)}\n", encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def _store_display_name(name: str) -> str:
+    if os.environ.get("VPOD_STORE_BUILD") == "1" and name.strip().lower() == "doom":
+        return "Freedoom"
+    return name
+
+
+def _unwrap_nested_zip(path: Path, td: Path) -> Path:
+    """Unwrap one outer zip layer when it wraps a single .zip/.ipg payload."""
+    if not zipfile.is_zipfile(path):
+        return path
+    with zipfile.ZipFile(path, "r") as zf:
+        files = [m for m in zf.infolist() if not m.is_dir()]
+        if len(files) != 1:
+            return path
+        inner_name = files[0].filename.replace("\\", "/")
+        if not inner_name.lower().endswith((".zip", ".ipg")) or not _safe_member(inner_name):
+            return path
+        if files[0].file_size > MAX_ZIP:
+            raise RuntimeError("That nested game bundle is larger than 128 MB.")
+        out = td / Path(inner_name).name
+        with zf.open(files[0], "r") as src, out.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+        return out
+
+
+def backup_rockbox_forks(drive: Path) -> None:
+    """Back up each Rockbox fork folder under DATA_DIR/rockbox/<fork>/.rockbox."""
+    if not drive.is_dir():
+        return
+    for fork, rel in (("rockbox", ".rockbox"), ("podbox", ".rockbox-podbox"), ("rockpod", ".rockbox-rockpod")):
+        src = drive / rel
+        if not src.is_dir():
+            continue
+        h = hashlib.sha256()
+        for p in sorted(f for f in src.rglob("*") if f.is_file()):
+            h.update(str(p.relative_to(src)).encode("utf-8", "replace"))
+            h.update(b"\0")
+            h.update(p.read_bytes())
+        sig = h.hexdigest()
+        broot = DATA_DIR / "rockbox" / fork
+        bmeta = broot / "backup.json"
+        if bmeta.is_file():
+            try:
+                if json.loads(bmeta.read_text(encoding="utf-8")).get("signature") == sig:
+                    continue
+            except Exception:
+                pass
+        dst = broot / ".rockbox"
+        broot.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(src, dst)
+        bmeta.write_text(json.dumps({
+            "fork": fork,
+            "signature": sig,
+            "source": str(src),
+        }), encoding="utf-8")
+
+
+def download_to(url: str, dst: Path, timeout: int = 120,
+                user_agent: str = "vPod-Y2Reborn/1.0",
+                kind: str = "", item_id: str = "") -> None:
+    """Fetch url into dst, emitting 5-field VPOD_PROGRESS_FILE and stderr PROGRESS."""
     local = _local_path(url)
     if local is not None:
         total = local.stat().st_size if local.is_file() else 0
-        progress(kind, item_id, 0, total, "staging")
+        if kind:
+            _stderr_progress(kind, item_id, 0, total, "staging")
+        progress(5, "DOWNLOADING", 0, total, 0)
         shutil.copy2(local, dst)
-        progress(kind, item_id, total, total, "staged")
+        if kind:
+            _stderr_progress(kind, item_id, total, total, "staged")
+        progress(55, "VERIFYING", total, total, 0)
         return
-    req = urllib.request.Request(url, headers={"User-Agent": "vPod-Y2Reborn/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         total = int(resp.headers.get("Content-Length") or 0)
         done = 0
-        last = -1
+        last_pct = -1
+        last_emit = -1.0
+        t0 = time.monotonic()
+        samples: list[tuple[float, int]] = [(0.0, 0)]
         with dst.open("wb") as fh:
             while True:
                 chunk = resp.read(65536)
@@ -127,12 +208,31 @@ def download_to(dst: Path, url: str, kind: str, item_id: str, timeout: int = 120
                     break
                 fh.write(chunk)
                 done += len(chunk)
-                if total > 0:
-                    pct = done * 100 // total
-                    if pct // 5 != last // 5 or done >= total:
-                        last = pct
-                        progress(kind, item_id, done, total, "downloading")
-        progress(kind, item_id, done, total or done, "downloaded")
+                now = time.monotonic() - t0
+                if now - last_emit >= 0.1 or (total > 0 and done >= total):
+                    last_emit = now
+                    samples.append((now, done))
+                    cutoff = now - 3.0
+                    while len(samples) > 2 and samples[1][0] < cutoff:
+                        samples.pop(0)
+                    eta = -1
+                    if total > 0 and len(samples) >= 2:
+                        dt = max(now - samples[0][0], 1e-6)
+                        rate = (done - samples[0][1]) / dt
+                        if rate > 0:
+                            eta = int(max(0.0, (total - done) / rate))
+                    if total > 0:
+                        pct = min(55, 5 + int(50 * done / total))
+                        progress(pct, "DOWNLOADING", done, total, eta)
+                        spct = done * 100 // total
+                        if kind and (spct // 5 != last_pct // 5 or done >= total):
+                            last_pct = spct
+                            _stderr_progress(kind, item_id, done, total, "downloading")
+                    else:
+                        progress(10, "DOWNLOADING", done, -1, -1)
+        progress(55, "VERIFYING", done, total or done, 0)
+        if kind:
+            _stderr_progress(kind, item_id, done, total or done, "downloaded")
 
 
 def fat_offset(disk: Path) -> int:
@@ -540,7 +640,7 @@ def cmd_list(kind: str) -> int:
         if want and want != "all" and item["kind"] != want:
             continue
         state = item_state(item, inst, stg, details)
-        name = item["name"].replace("\t", " ")
+        name = _store_display_name(item["name"]).replace("\t", " ")
         ver = item["version"].replace("\t", " ")
         print(f"{item['kind']}\t{item['id']}\t{name}\t{ver}\t{item['bytes']}\t{state}")
     return 0
@@ -554,7 +654,7 @@ def cmd_info(kind: str, item_id: str) -> int:
     stg = staged_ids()
     for item in load_catalog():
         if item["id"] == item_id and (not kind or item["kind"] == kind.lower()):
-            print(f"name\t{item['name']}")
+            print(f"name\t{_store_display_name(item['name'])}")
             print(f"version\t{item['version']}")
             print(f"author\t{item['author']}")
             print(f"description\t{item['description'].replace(chr(10), ' ')}")
@@ -739,7 +839,7 @@ def cmd_stage(kind: str, item_id: str, seen: frozenset = frozenset()) -> int:
                 local = _local_path(url)
                 if local is not None and not local.is_file():
                     continue
-                download_to(dst, url, match["kind"], item_id)
+                download_to(url, dst, kind=match["kind"], item_id=item_id)
                 if dst.read_bytes()[:64].startswith(b"version https://git-lfs.github.com/spec/v1"):
                     dst.unlink(missing_ok=True)
                     last = "Git LFS pointer, not the package"
@@ -758,13 +858,13 @@ def cmd_stage(kind: str, item_id: str, seen: frozenset = frozenset()) -> int:
             print(f"error\tDownload failed: {item_id} ({last})")
             return 1
     elif match.get("local_file") and Path(match["local_file"]).is_file():
-        download_to(dst, match["local_file"], match["kind"], item_id)
+        download_to(match["local_file"], dst, kind=match["kind"], item_id=item_id)
     elif match.get("url"):
         try:
-            download_to(dst, match["url"], match["kind"], item_id)
+            download_to(match["url"], dst, kind=match["kind"], item_id=item_id)
         except Exception as exc:
             print(f"error\tDownload failed: {exc}")
-            progress(match["kind"], item_id, 0, 0, "failed: " + str(exc)[:120])
+            _stderr_progress(match["kind"], item_id, 0, 0, "failed: " + str(exc)[:120])
             return 1
     else:
         print("error\tNo download URL available for this item.")
@@ -778,6 +878,7 @@ def cmd_stage(kind: str, item_id: str, seen: frozenset = frozenset()) -> int:
             "name": match["name"]}
     (STAGE_DIR / f"{item_id}.json").write_text(json.dumps(meta))
     if not seen:
+        progress(75, "STAGED")
         print("ok")
     return 0
 
@@ -819,7 +920,8 @@ def _install_homebrew_zip(disk: Path, folder_mode: bool, base: str, kind: str, i
     group = "Games" if kind == "game" else "Apps"
     with tempfile.TemporaryDirectory(prefix="vpod-homebrew-") as td:
         root = Path(td)
-        with zipfile.ZipFile(payload, "r") as zf:
+        actual_payload = _unwrap_nested_zip(payload, root)
+        with zipfile.ZipFile(actual_payload, "r") as zf:
             for member in zf.infolist():
                 name = member.filename.replace("\\", "/")
                 if name.startswith("/") or ".." in name.split("/"):
@@ -894,7 +996,8 @@ def _install_clickwheel_zip(disk: Path, folder_mode: bool, base: str,
     Homebrew extension, as the Y2 installer does: clean manifest, no .sinf."""
     with tempfile.TemporaryDirectory(prefix="vpod-clickwheel-") as td:
         root = Path(td)
-        with zipfile.ZipFile(payload, "r") as zf:
+        actual_payload = _unwrap_nested_zip(payload, root)
+        with zipfile.ZipFile(actual_payload, "r") as zf:
             for member in zf.infolist():
                 name = member.filename.replace("\\", "/")
                 if name.startswith("/") or ".." in name.split("/"):
@@ -1010,117 +1113,119 @@ def _inspect_game_file(path: Path) -> dict:
     if not zipfile.is_zipfile(path):
         raise RuntimeError("That file is not a zip or .ipg game bundle.")
     try:
-        with zipfile.ZipFile(path, "r") as zf:
-            infos = zf.infolist()
-            if len(infos) > MAX_ENTRIES:
-                raise RuntimeError("That file has too many files inside it.")
-            expanded = 0
-            files: dict[str, int] = {}
-            seen: set[str] = set()
-            for member in infos:
-                raw = member.filename.replace("\\", "/")
-                if raw.endswith("/"):
-                    raw = raw.rstrip("/")
-                    if not raw:
-                        continue
-                if not _safe_member(raw):
-                    raise RuntimeError("That file has an unsafe path inside it.")
-                if (member.external_attr >> 16) & 0o170000 == 0o120000:
-                    raise RuntimeError("That file has a link inside it.")
-                expanded += member.file_size
-                if expanded > MAX_EXPANDED:
-                    raise RuntimeError("That file unpacks to more than 256 MB.")
-                low = raw.lower()
-                if low in seen:
-                    raise RuntimeError("That file holds two files with the same name.")
-                seen.add(low)
-                base = raw.rsplit("/", 1)[-1]
-                if base.lower().endswith(".sinf") or base.lower() == "manifest.plist.p7b":
-                    raise RuntimeError(
-                        "That game is encrypted. Only unencrypted zip and .ipg bundles can be installed from a file.")
-                if not member.is_dir():
-                    files[raw] = member.file_size
+        with tempfile.TemporaryDirectory(prefix="vpod-inspect-unwrap-") as unwrap_td:
+            actual_path = _unwrap_nested_zip(path, Path(unwrap_td))
+            with zipfile.ZipFile(actual_path, "r") as zf:
+                infos = zf.infolist()
+                if len(infos) > MAX_ENTRIES:
+                    raise RuntimeError("That file has too many files inside it.")
+                expanded = 0
+                files: dict[str, int] = {}
+                seen: set[str] = set()
+                for member in infos:
+                    raw = member.filename.replace("\\", "/")
+                    if raw.endswith("/"):
+                        raw = raw.rstrip("/")
+                        if not raw:
+                            continue
+                    if not _safe_member(raw):
+                        raise RuntimeError("That file has an unsafe path inside it.")
+                    if (member.external_attr >> 16) & 0o170000 == 0o120000:
+                        raise RuntimeError("That file has a link inside it.")
+                    expanded += member.file_size
+                    if expanded > MAX_EXPANDED:
+                        raise RuntimeError("That file unpacks to more than 256 MB.")
+                    low = raw.lower()
+                    if low in seen:
+                        raise RuntimeError("That file holds two files with the same name.")
+                    seen.add(low)
+                    base = raw.rsplit("/", 1)[-1]
+                    if base.lower().endswith(".sinf") or base.lower() == "manifest.plist.p7b":
+                        raise RuntimeError(
+                            "That game is encrypted. Only unencrypted zip and .ipg bundles can be installed from a file.")
+                    if not member.is_dir():
+                        files[raw] = member.file_size
 
-            def read_manifest(rel: str) -> dict:
-                data = plistlib.loads(zf.read(rel))
-                if not isinstance(data, dict):
-                    raise RuntimeError("That game's Manifest.plist cannot be read.")
-                if data.get("DRM") is True:
-                    raise RuntimeError(
-                        "That game is encrypted. Only unencrypted zip and .ipg bundles can be installed from a file.")
-                return data
+                def read_manifest(rel: str) -> dict:
+                    data = plistlib.loads(zf.read(rel))
+                    if not isinstance(data, dict):
+                        raise RuntimeError("That game's Manifest.plist cannot be read.")
+                    if data.get("DRM") is True:
+                        raise RuntimeError(
+                            "That game is encrypted. Only unencrypted zip and .ipg bundles can be installed from a file.")
+                    return data
 
-            # RepriseOS homebrew package: one folder under Reprise/Games or Reprise/Apps.
-            roots = set()
-            package_shape = True
-            for f in files:
-                parts = f.split("/")
-                if len(parts) < 3 or parts[0] != "Reprise" or parts[1] not in ("Games", "Apps"):
-                    package_shape = False
-                    break
-                roots.add((parts[0], parts[1], parts[2]))
-            if package_shape and len(roots) == 1:
-                group, item_id = next(iter(roots))[1], next(iter(roots))[2]
-                if not _valid_game_id(item_id):
-                    raise RuntimeError("That package's name is not a valid game id.")
-                manifest_rel = f"Reprise/{group}/{item_id}/Manifest.plist"
-                if manifest_rel not in files:
-                    raise RuntimeError("That package has no Manifest.plist.")
-                data = read_manifest(manifest_rel)
-                guid = str(data.get("GUID") or "").strip()
-                version = str(data.get("Version") or "").strip()
-                listed = data.get("Files")
-                if guid != item_id or not version or not isinstance(listed, list):
-                    raise RuntimeError("That package does not match its Manifest.plist.")
-                prefix = f"Reprise/{group}/{item_id}/"
-                actual = {f[len(prefix):].lower(): size for f, size in files.items()
-                          if f != manifest_rel}
-                want: dict[str, int] = {}
-                for entry in listed:
-                    if not isinstance(entry, dict):
-                        raise RuntimeError("That package does not match its Manifest.plist.")
-                    p = str(entry.get("Path") or "")
-                    if not p or not _safe_member(p):
-                        raise RuntimeError("That package does not match its Manifest.plist.")
-                    want[p.lower()] = int(entry.get("Size") or 0)
-                if actual != want:
-                    raise RuntimeError("That package does not match its Manifest.plist.")
-                kind = "game" if group == "Games" else "app"
-                return {"kind": kind, "id": item_id,
-                        "name": _manifest_name(data) or item_id, "version": version}
-
-            # Unencrypted click-wheel bundle: Manifest.plist at the root or in one folder.
-            manifests = sorted(f for f in files if f.rsplit("/", 1)[-1].lower() == "manifest.plist")
-            if not manifests:
-                raise RuntimeError("No Manifest.plist found. That file is not a game bundle.")
-            bundle = manifests[0].rsplit("/", 1)[0] if "/" in manifests[0] else ""
-            if bundle and any(not f.startswith(bundle + "/") for f in files):
-                raise RuntimeError("That file is not a game bundle.")
-            if bundle.count("/") > 0:
-                raise RuntimeError("That file is not a game bundle.")
-            data = read_manifest(manifests[0])
-            classic = None
-            platforms = data.get("Platforms")
-            if isinstance(platforms, list):
-                for entry in platforms:
-                    if isinstance(entry, dict) and entry.get("PlatformID") == 3:
-                        classic = entry
+                # RepriseOS homebrew package: one folder under Reprise/Games or Reprise/Apps.
+                roots = set()
+                package_shape = True
+                for f in files:
+                    parts = f.split("/")
+                    if len(parts) < 3 or parts[0] != "Reprise" or parts[1] not in ("Games", "Apps"):
+                        package_shape = False
                         break
-            elif data.get("PlatformID") == 3:
-                classic = data
-            exe = str((classic or {}).get("ExecutablePath") or data.get("ExecutablePath") or "").strip()
-            if classic is None or not exe:
-                raise RuntimeError("That game bundle has no iPod classic executable.")
-            exe_rel = f"{bundle}/{exe}" if bundle else exe
-            if exe_rel not in files:
-                raise RuntimeError("That game bundle is missing its executable.")
-            guid = str(data.get("GUID") or "").strip()
-            safe = re.sub(r"[^A-Za-z0-9._-]", "_", guid) if guid else ""
-            if not safe or safe in (".", "..") or len(safe) > 48:
-                safe = re.sub(r"[^A-Za-z0-9._-]", "_", path.stem) or "game"
-            name = _manifest_name(data) or path.stem
-            version = str(data.get("Version") or "").strip() or "1.0"
-            return {"kind": "clickwheel", "id": safe, "name": name, "version": version}
+                    roots.add((parts[0], parts[1], parts[2]))
+                if package_shape and len(roots) == 1:
+                    group, item_id = next(iter(roots))[1], next(iter(roots))[2]
+                    if not _valid_game_id(item_id):
+                        raise RuntimeError("That package's name is not a valid game id.")
+                    manifest_rel = f"Reprise/{group}/{item_id}/Manifest.plist"
+                    if manifest_rel not in files:
+                        raise RuntimeError("That package has no Manifest.plist.")
+                    data = read_manifest(manifest_rel)
+                    guid = str(data.get("GUID") or "").strip()
+                    version = str(data.get("Version") or "").strip()
+                    listed = data.get("Files")
+                    if guid != item_id or not version or not isinstance(listed, list):
+                        raise RuntimeError("That package does not match its Manifest.plist.")
+                    prefix = f"Reprise/{group}/{item_id}/"
+                    actual = {f[len(prefix):].lower(): size for f, size in files.items()
+                              if f != manifest_rel}
+                    want: dict[str, int] = {}
+                    for entry in listed:
+                        if not isinstance(entry, dict):
+                            raise RuntimeError("That package does not match its Manifest.plist.")
+                        p = str(entry.get("Path") or "")
+                        if not p or not _safe_member(p):
+                            raise RuntimeError("That package does not match its Manifest.plist.")
+                        want[p.lower()] = int(entry.get("Size") or 0)
+                    if actual != want:
+                        raise RuntimeError("That package does not match its Manifest.plist.")
+                    kind = "game" if group == "Games" else "app"
+                    return {"kind": kind, "id": item_id,
+                            "name": _manifest_name(data) or item_id, "version": version}
+
+                # Unencrypted click-wheel bundle: Manifest.plist at the root or in one folder.
+                manifests = sorted(f for f in files if f.rsplit("/", 1)[-1].lower() == "manifest.plist")
+                if not manifests:
+                    raise RuntimeError("No Manifest.plist found. That file is not a game bundle.")
+                bundle = manifests[0].rsplit("/", 1)[0] if "/" in manifests[0] else ""
+                if bundle and any(not f.startswith(bundle + "/") for f in files):
+                    raise RuntimeError("That file is not a game bundle.")
+                if bundle.count("/") > 0:
+                    raise RuntimeError("That file is not a game bundle.")
+                data = read_manifest(manifests[0])
+                classic = None
+                platforms = data.get("Platforms")
+                if isinstance(platforms, list):
+                    for entry in platforms:
+                        if isinstance(entry, dict) and entry.get("PlatformID") == 3:
+                            classic = entry
+                            break
+                elif data.get("PlatformID") == 3:
+                    classic = data
+                exe = str((classic or {}).get("ExecutablePath") or data.get("ExecutablePath") or "").strip()
+                if classic is None or not exe:
+                    raise RuntimeError("That game bundle has no iPod classic executable.")
+                exe_rel = f"{bundle}/{exe}" if bundle else exe
+                if exe_rel not in files:
+                    raise RuntimeError("That game bundle is missing its executable.")
+                guid = str(data.get("GUID") or "").strip()
+                safe = re.sub(r"[^A-Za-z0-9._-]", "_", guid) if guid else ""
+                if not safe or safe in (".", "..") or len(safe) > 48:
+                    safe = re.sub(r"[^A-Za-z0-9._-]", "_", path.stem) or "game"
+                name = _manifest_name(data) or path.stem
+                version = str(data.get("Version") or "").strip() or "1.0"
+                return {"kind": "clickwheel", "id": safe, "name": name, "version": version}
     except zipfile.BadZipFile:
         raise RuntimeError("That file is not a zip or .ipg game bundle.") from None
     except plistlib.InvalidFileException:
@@ -1157,6 +1262,7 @@ def cmd_install_file(path: str) -> int:
     meta = {"id": info["id"], "kind": info["kind"], "action": "install",
             "payload": str(payload), "name": info["name"], "source": "file"}
     (STAGE_DIR / f"{info['id']}.json").write_text(json.dumps(meta))
+    progress(75, "STAGED")
     print(f"ok\t{info['kind']}\t{info['id']}\t{info['name']}")
     return 0
 
@@ -1189,6 +1295,8 @@ def cmd_apply(disk_path: str) -> int:
         print(f"error\tDisk not found: {disk}")
         return 1
     folder_mode = disk.is_dir()
+    if folder_mode:
+        backup_rockbox_forks(disk)
     off = 0 if folder_mode else fat_offset(disk)
     base = "" if folder_mode else f"{disk}@@{off}"
     _consume_game_request(disk, folder_mode, base)
@@ -1205,7 +1313,7 @@ def cmd_apply(disk_path: str) -> int:
         if not item_id or "/" in item_id or "\\" in item_id or item_id in (".", ".."):
             meta_file.unlink(missing_ok=True)
             continue
-        progress(kind, item_id, applied, max(len(meta_files), 1), "applying " + action)
+        _stderr_progress(kind, item_id, applied, max(len(meta_files), 1), "applying " + action)
         try:
             if action == "install":
                 payload = Path(meta.get("payload", ""))
@@ -1257,13 +1365,14 @@ def cmd_apply(disk_path: str) -> int:
                 applied += 1
         except Exception as exc:
             print(f"error\tApply failed for {item_id}: {exc}")
-            progress(kind, item_id, applied, max(len(meta_files), 1), "failed: " + str(exc)[:120])
+            _stderr_progress(kind, item_id, applied, max(len(meta_files), 1), "failed: " + str(exc)[:120])
             meta_file.unlink(missing_ok=True)
             return 1
         meta_file.unlink(missing_ok=True)
-        progress(kind, item_id, applied, max(len(meta_files), 1),
-                 "installed" if action == "install" else "removed")
-    progress("apply", "all", applied, applied, "done")
+        _stderr_progress(kind, item_id, applied, max(len(meta_files), 1),
+                         "installed" if action == "install" else "removed")
+    progress(100, "DONE")
+    _stderr_progress("apply", "all", applied, applied, "done")
     print(f"ok\t{applied}")
     return 0
 
@@ -1320,10 +1429,10 @@ def cmd_update_all() -> int:
             continue
         if cmd_stage(item["kind"], item["id"]) != 0:
             print(f"error\tCould not stage update for {item['id']}")
-            progress("update", item["id"], count, count or 1, "failed")
+            _stderr_progress("update", item["id"], count, count or 1, "failed")
             return 1
         count += 1
-        progress("update", item["id"], count, count, "update staged")
+        _stderr_progress("update", item["id"], count, count, "update staged")
     print(f"ok\t{count}")
     return 0
 
@@ -1373,6 +1482,8 @@ def cmd_update_reprise(disk_path: str | None = None) -> int:
         print(f"error\tDrive not found: {disk}")
         return 1
     folder_mode = disk.is_dir()
+    if folder_mode:
+        backup_rockbox_forks(disk)
     api_url = os.environ.get(
         "VPOD_REPRISE_API",
         "https://api.github.com/repos/RepriseOS/repriseos/releases/latest",
@@ -1468,7 +1579,7 @@ def cmd_update_reprise(disk_path: str | None = None) -> int:
 def cmd_catalog_refresh() -> int:
     """Refresh the RepriseOS homebrew catalog now and report what changed."""
     ensure_dirs()
-    progress("catalog", "refresh", 0, 0, "refreshing")
+    _stderr_progress("catalog", "refresh", 0, 0, "refreshing")
     catalog = load_catalog(force_refresh=True)
     disk_env = os.environ.get("VPOD_DISK", "")
     disk = Path(disk_env) if disk_env else None
@@ -1477,7 +1588,7 @@ def cmd_catalog_refresh() -> int:
     stg = staged_ids()
     updates = sum(1 for item in catalog
                   if item_state(item, inst, stg, details) == "update")
-    progress("catalog", "refresh", len(catalog), len(catalog), "refreshed")
+    _stderr_progress("catalog", "refresh", len(catalog), len(catalog), "refreshed")
     print(f"ok\tcatalog\t{len(catalog)}\t{updates}")
     return 0
 

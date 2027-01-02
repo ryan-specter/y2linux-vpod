@@ -3,7 +3,7 @@
   "host": "y2reborn",
   "branch": "platform/y2reborn-sdk",
   "contract": "docs/PARITY-CONTRACT.md (org.vpod.parity-contract/v1)",
-  "updated": "2027-01-01",
+  "updated": "2027-01-02",
   "note": "Y2 Reborn is the app-package host: 480x360 Reborn panel UI (vpod-y2reborn-panel), SDK input bridge (vpod-y2reborn-input), Get More / Play bridge (vpod-y2reborn-install-ctl) and launch wrapper (vpod-y2reborn-launch). Host-side tests run on this Mac (no Y2 attached to this lane): test-y2reborn-sdk.sh, test-y2reborn-wheel.sh, test-y2reborn-play.sh, test-y2reborn-panel.sh. Anything that needs a live guest, panel or wheel on the Y2 is marked partial with that reason.",
   "capabilities": [
     {
@@ -87,8 +87,8 @@
       "id": "C12",
       "label": "Downloads and install progress",
       "status": "implemented",
-      "reason": "install-ctl emits numeric PROGRESS lines (streamed download, staged, applying, installed/removed, failures) on stderr; the panel draws a progress bar with percentage, note and error text and returns to Play on Menu.",
-      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-install-ctl; test-y2reborn-play.sh (PROGRESS assertions PASS); test-y2reborn-panel.sh (progress screen PASS); renders/y2reborn-sdk/panel-progress.png"
+      "reason": "install-ctl emits numeric PROGRESS lines on stderr plus atomic 5-field VPOD_PROGRESS_FILE records (pct, phase, bytes done/total, 3 s rolling ETA, STAGED/DONE marks); the panel passes VPOD_PROGRESS_FILE and renders percent, bytes, ETA, note and error text.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-install-ctl; platform/y2reborn-sdk/vpod-y2reborn-panel.c; tools/test-install-progress.sh PASS; test-y2reborn-play.sh PASS; test-y2reborn-panel.sh PASS"
     },
     {
       "id": "C13",
@@ -108,8 +108,8 @@
       "id": "C15",
       "label": "USB-debug default ON in Play",
       "status": "implemented",
-      "reason": "Every Play boot seeds the usb-debug settings records (0003 = Debugging on, 0002 = Disk Mode off, exact bytes) in both the launcher and the panel's launch path.",
-      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-launch; test-y2reborn-sdk.sh (USB-debug bytes PASS); test-y2reborn-panel.sh (USB-debug seeding PASS)"
+      "reason": "Every Play boot seeds the usb-debug settings records (0003 = Debugging on, 0002 = Disk Mode off, exact 6 bytes via write_file_bytes) in both the launcher and the panel's launch path.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-launch; test-y2reborn-sdk.sh (USB-debug bytes PASS); test-y2reborn-panel.sh (exact 6-byte USB-debug seeding PASS)"
     },
     {
       "id": "C16",
@@ -162,9 +162,9 @@
     {
       "id": "C23",
       "label": "Fork backups",
-      "status": "partial",
-      "reason": "Device-owned Rockbox/PodBox/RockPod folders rely on the shared drive; no per-host backup guard on Reborn.",
-      "evidence": "platform/y2reborn-sdk/README.md"
+      "status": "implemented",
+      "reason": "vpod-y2reborn-install-ctl backs up .rockbox, .rockbox-podbox and .rockbox-rockpod to <data>/rockbox/<fork>/.rockbox with backup.json (sha256 signature, skips unchanged) before --apply and --update-reprise on folder drives.",
+      "evidence": "platform/y2reborn-sdk/vpod-y2reborn-install-ctl; test-y2reborn-play.sh (fork backup PASS)"
     },
     {
       "id": "C24",

@@ -163,7 +163,35 @@ if "$ctl" --install-file "$tmp/junk.zip" >/dev/null 2>&1; then
 fi
 echo "PASS: invalid Install from File bundle refused"
 
-# 7. Removal.
+# 7. Nested zip unwrap (single outer zip wrapping inner .zip) + fork backup.
+python3 - "$tmp" <<'PY'
+import plistlib, sys, zipfile
+from pathlib import Path
+t = Path(sys.argv[1])
+inner = t / "inner-wrap.zip"
+with zipfile.ZipFile(inner, "w") as z:
+    z.writestr("Reprise/Games/wrapped/Manifest.plist", plistlib.dumps({
+        "GUID": "wrapped", "Name": "Wrapped Game", "Version": "1.0",
+        "Files": [{"Path": "wrapped.eapp", "Size": 4}]}, fmt=plistlib.FMT_XML))
+    z.writestr("Reprise/Games/wrapped/wrapped.eapp", b"EAPP")
+outer = t / "outer-wrap.zip"
+with zipfile.ZipFile(outer, "w") as z:
+    z.writestr("bundle/inner-wrap.zip", inner.read_bytes())
+rb = t / "drive/.rockbox"
+rb.mkdir(parents=True, exist_ok=True)
+(rb / "config.cfg").write_text("volume: 0\n")
+PY
+"$ctl" --inspect-file "$tmp/outer-wrap.zip" >"$tmp/wrap.out"
+grep -q '^ok	game	wrapped	Wrapped Game$' "$tmp/wrap.out" || fail "nested zip inspect failed: $(cat "$tmp/wrap.out")"
+"$ctl" --install-file "$tmp/outer-wrap.zip" >/dev/null
+"$ctl" --apply "$tmp/drive" >/dev/null 2>&1
+[ -f "$tmp/drive/Reprise/Games/wrapped/Manifest.plist" ] || fail "nested zip did not unpack to Reprise/Games/wrapped"
+[ -f "$tmp/drive/Reprise/Games/wrapped/wrapped.eapp" ] || fail "nested zip payload missing"
+[ -f "$tmp/data/rockbox/rockbox/backup.json" ] || fail "fork backup.json missing after --apply"
+[ -f "$tmp/data/rockbox/rockbox/.rockbox/config.cfg" ] || fail "fork backup copy missing after --apply"
+echo "PASS: nested zip unwrap and Rockbox fork backup"
+
+# 8. Removal.
 "$ctl" --remove game demo >/dev/null
 "$ctl" --apply "$tmp/drive" >/dev/null 2>&1
 [ ! -e "$tmp/drive/Reprise/Games/demo" ] || fail "remove did not delete the game folder"
