@@ -74,8 +74,8 @@ def add_page(page, lead, img, onward, route):
              'The Click Wheel Games Preservation Project keeps the click-wheel games from the iTunes Store available to play on an iPod classic and in vPod. This page lists the %d game packages in our repository with their own icons, launching artwork, manifests, developer, version and download links.' % len(games),
              hero_pic) +
         '<article class="read extpage">'
-        '<p class="small">Every game below has a zip in <code>games/clickwheel-games</code>, an untouched <code>Manifest.plist</code>, a <code>iTunesArtwork</code> icon and a 320x216 launching-artwork image extracted by <code>tools/games-assets</code>. The machine-readable list is <code>games/clickwheel-games/metadata.json</code>. The repository has %d packages: %d unique titles and %d duplicate copies.</p>'
-        '<p class="small">The package metadata comes from each zip. The game packages do not contain a long synopsis, so the description below is built from the title, publisher and release date inside each package.</p>'
+        '<p class="small">%d saved packages covering %d unique games and %d extra copies. Each card shows the original title, publisher, release date and download zip.</p>'
+        '<p class="small">For file formats and developer metadata, see <a href="../../developers/">For developers</a>.</p>'
         '<section class="extgroup"><h2 id="games">All games</h2>'
         '<div class="extgrid">%s</div></section>'
         '<p class="small">Every game name, picture and character belongs to its owner. Click-wheel games come from public archival sources, and you must own a copy lawfully to play them. The Iridium and vPod developers take no responsibility for use that goes against the terms on which a game was sold.</p>'
