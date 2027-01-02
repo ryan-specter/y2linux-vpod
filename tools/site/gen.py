@@ -14,16 +14,16 @@ SITE = 'https://ryan-specter.github.io/y2linux-vpod/'
 SHARE_IMAGE = SITE + 'assets/iridium-dark-home.png'
 NAV = [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('guide/repriseos/', 'Getting started'), ('everyday/', 'Everyday tasks'), ('sync/', 'Your music'), ('developers/', 'For developers')]
 # Where the preview builds live. Change these in one place: the hero row, the footer and every download link read them.
-RELEASE_TAG = '0.9.0'
+RELEASE_TAG = 'v0.10.0'
 RELEASE_REPO = 'https://github.com/ryan-specter/y2linux-vpod'
 RELEASE_URL = '%s/releases/tag/%s' % (RELEASE_REPO, RELEASE_TAG)
 RELEASE_FILE = '%s/releases/download/%s/' % (RELEASE_REPO, RELEASE_TAG)
 # (platform key for get.js, label, asset file name in the release)
 GET_BUILDS = (
-    ('macos', 'macOS', 'vPod-macOS-universal-0.10.0.dmg'),
-    ('windows', 'Windows', 'vPod-windows-x64-0.10.0-test.1.zip'),
-    ('linux', 'Linux', 'vPod-linux-x64-0.10.0-test.1.tar.gz'),
-    ('android', 'Android', 'vPod-Android-0.10.0.apk'),
+    ('macos', 'macOS', 'vPod-macOS-universal-0.10.1-20270102T0243Z.dmg'),
+    ('windows', 'Windows', 'vPod-Windows-x64-0.10.1-20270102T0438Z.zip'),
+    ('linux', 'Linux', 'vPod-Linux-x64-0.10.1-20270102T0438Z.tar.gz'),
+    ('android', 'Android', 'vPod-Android-arm64-v7a-0.10.1-20270102T0406Z-full.apk'),
 )
 # "Use On Web": the public browser port (the static app bundle under www/vpod/web/, copied by the web lane).
 WEB_PORT_URL = 'https://ryan-specter.github.io/y2linux-vpod/vpod/web/'

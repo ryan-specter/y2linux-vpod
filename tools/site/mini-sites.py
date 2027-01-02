@@ -312,7 +312,7 @@ def build_site(f, docs):
     other_links = ('<a href="https://github.com/y1-community/podbox-vpod/releases/tag/26.12.19">PodBox</a>, '
                    '<a href="https://github.com/y1-community/rockpod-vpod/releases/tag/5.5">RockPod</a>, '
                    '<a href="https://github.com/y1-community/ipod-classic-vpod/releases/tag/2.0.5">iPod classic</a> and '
-                   '<a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">Iridium Full</a>')
+                   '<a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/v0.10.0">Iridium Full</a>')
     if in_updater:
         updater_small = ('Preview development build. Not a finished public release. You are testing a brand new emulator. '
                          + name_esc + ' preview release is available for the Innioasis Y2 in Innioasis Updater CE. '
