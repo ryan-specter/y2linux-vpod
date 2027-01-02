@@ -193,6 +193,21 @@ static void ram_lut_rebuild(const struct interp_env *env) {
             }
         }
     }
+    if (s5l8702_enabled()) {
+        int p0 = mach_page0();
+        int na = s5l8702_alias_count();
+        for (int i = 0; i < na; i++) {
+            uint32_t va = 0, sz = 0;
+            uint8_t *host = NULL;
+            if (!s5l8702_alias_get(i, &va, &host, &sz) || !host || sz < 0x10000u)
+                continue;
+            for (uint32_t off = 0; off + 0x10000u <= sz; off += 0x10000u) {
+                uint32_t p = (va + off) >> 16;
+                if ((p > 0 || p0) && !g_ram_lut[p])
+                    g_ram_lut[p] = (uintptr_t)(host + off);
+            }
+        }
+    }
     g_last_direct = env->direct;
     g_last_ram = env->ram;
     g_last_n_ram = env->n_ram;

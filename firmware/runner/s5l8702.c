@@ -20,6 +20,7 @@
 
 #include "pmu_cable.h"
 #include "battery_anchor.h"
+#include "host_battery.h"
 #include "vpu.h"
 #include "interp.h"
 #include "s5l8702.h"
@@ -907,6 +908,10 @@ static uint8_t *mmu_section_ptr(uint32_t va, uint32_t len) {
     s5l.alias[i].va = sec;
     s5l.alias[i].pa = pa;
     s5l.alias[i].native = 0;
+    /* The Classic OS maps a launched click-wheel game's decrypted image at
+     * virtual 0x18000000: report its start; revalidation reports its end. */
+    if (sec == 0x18000000u && !g_dev_replay)
+        frameout_event(FRAMEOUT_EVENT_GAME_LIFE, 1);
 #ifdef MAP_FIXED_NOREPLACE
     if (mmap((void *)(uintptr_t)sec, 0x100000u, PROT_READ | PROT_WRITE | PROT_EXEC,
              MAP_SHARED | MAP_FIXED_NOREPLACE, s5l.dram_fd, (off_t)(pa - S5L_DRAM_BASE))
@@ -944,6 +949,8 @@ static void mmu_section_revalidate(void) {
         }
         if (s5l.direct && s5l.alias[i].native)
             memset(s5l.direct + (sec >> 16), 0, 0x100000u >> 16);
+        if (sec == 0x18000000u && !g_dev_replay)
+            frameout_event(FRAMEOUT_EVENT_GAME_LIFE, 0);   /* the game left: back to the guest menu */
         s5l.alias[i--] = s5l.alias[--s5l.n_alias];
     }
     if (changed) {
@@ -954,6 +961,22 @@ static void mmu_section_revalidate(void) {
 
 uint32_t s5l8702_ram_gen(void) {
     return s5l.ram_gen;
+}
+
+int s5l8702_alias_count(void) {
+    return s5l.n_alias;
+}
+
+int s5l8702_alias_get(int idx, uint32_t *va, uint8_t **host, uint32_t *size) {
+    if (idx < 0 || idx >= s5l.n_alias || !s5l.dram) return 0;
+    uint32_t pa = s5l.alias[idx].pa;
+    if (pa < S5L_DRAM_BASE || pa - S5L_DRAM_BASE >= s5l.dram_size) return 0;
+    uint32_t avail = s5l.dram_size - (pa - S5L_DRAM_BASE);
+    uint32_t len = avail < 0x100000u ? avail : 0x100000u;
+    if (va) *va = s5l.alias[idx].va;
+    if (host) *host = s5l.dram + (pa - S5L_DRAM_BASE);
+    if (size) *size = len;
+    return 1;
 }
 
 int s5l8702_ram_regions(struct interp_ram *out, int max) {
@@ -1290,22 +1313,17 @@ static int s5l_small_read(const char *path, char *buf, size_t len) {
     return (int)n;
 }
 
-static const char *s5l_json_battery_field(const char *json, const char *key) {
-    const char *b = strstr(json, "\"battery\"");
-    char pattern[48];
-
-    if (!b) return NULL;
-    snprintf(pattern, sizeof pattern, "\"%s\":", key);
-    b = strstr(b, pattern);
-    return b ? b + strlen(pattern) : NULL;
-}
+/* 1 while the last JSON reading came from the generic host contract
+ * (external_power, has_battery or enabled). That JSON owns external power, so
+ * the live cable switch must not force a re-read every housekeeping tick. */
+static int s5l_host_contract;
 
 static int pmu_live_cable(void);     /* the cable, sampled every PMU_CABLE_POLL_US */
 
 static int s5l_host_battery(int *percent, char *state) {
     static char json[4096];
     char buf[64];
-    const char *v, *path = getenv("PODIUM_POWER_JSON");
+    const char *path = getenv("PODIUM_POWER_JSON");
     int test_path = path && *path;
     /* The same sample OOCSTAT answers from. With a fresher one the edge ran
      * ahead of the level by up to PMU_CABLE_POLL_US: a guest that reads
@@ -1315,52 +1333,19 @@ static int s5l_host_battery(int *percent, char *state) {
 
     if (!test_path) path = "/run/y2/power.json";
     if (s5l_small_read(path, json, sizeof json) > 0) {
-        v = s5l_json_battery_field(json, "percent");
-        if (v && *v >= '0' && *v <= '9') {
-            int pct = atoi(v);
-            char st;
-            const char *battery = strstr(json, "\"battery\"");
-            int charging = battery && (strstr(battery, "\"charging\":true") ||
-                                       strstr(battery, "\"status\":\"Charging\""));
-            int full = battery && (strstr(battery, "\"status\":\"Full\"") ||
-                                   (strstr(battery, "\"full_latched\":true") && !charging));
-            const char *vv = s5l_json_battery_field(json, "voltage_uv");
-            int uv = vv && *vv >= '0' ? atoi(vv) : -1;
-            const char *mark = getenv("PODIUM_CHARGED_MARK");
-            int mark_on = mark && *mark ? access(mark, F_OK) == 0
-                                        : !test_path && access("/run/podium/charged", F_OK) == 0;
-            if (pct < 0) pct = 0;
-            if (pct > 100) pct = 100;
-            {
-                int anchor = podium_full_anchor(battery);
-                int shown = podium_full_scaled(pct, anchor);
+        const char *mark = getenv("PODIUM_CHARGED_MARK");
+        int mark_on = mark && *mark ? access(mark, F_OK) == 0
+                                    : !test_path && access("/run/podium/charged", F_OK) == 0;
+        struct host_battery_reading r;
 
-                /* Classic charge UI 0x080498b8 returns Charged (3) when
-                 * 0x082b3094 reads GPIO pin 92 high, and Charging (1) when it
-                 * is low. Pin 92 follows batt_state 'c'. Charged is 100 % on a
-                 * cable; below that a charge source stays 'c' so the guest
-                 * draws the bolt, not the plug. 99 % or more on a cable, a full
-                 * pack, the platform's Full status or podium-charge's
-                 * end-of-charge mark (with a high pack) is Charged at 100 %
-                 * (the Y2 gauge often rests at 99 % when the cell is full).
-                 * The finish anchor scales the gauge up so an unplugged full
-                 * pack keeps showing 100 %, but it never makes a charging cable
-                 * Charged. */
-                if (!cable)
-                    st = 'u';
-                else if (pct >= 99 || full ||
-                         (mark_on && (pct >= 90 || uv >= 4000000))) {
-                    st = 'f';
-                    shown = 100;
-                } else {
-                    st = 'c';
-                }
-                *percent = shown;
-                *state = st;
-            }
+        if (host_battery_parse(json, cable, mark_on, &r) == 0) {
+            s5l_host_contract = r.contract;
+            *percent = r.percent;
+            *state = r.state;
             return 0;
         }
     }
+    s5l_host_contract = 0;
     if (test_path)
         return -1;                  /* hermetic unit test: no host sysfs fallback */
     if (s5l_small_read("/sys/class/power_supply/BAT0/capacity", buf, sizeof buf) > 0) {
@@ -4852,12 +4837,28 @@ static void dmac_drain_channel(int which, int ch, uint64_t now_us) {
             }
             if (sinc) c->src += bytes;
         } else {
-            for (uint32_t i = 0; i < count; i++) {
-                uint32_t v = 0;
-                uint32_t sa = c->src + (sinc ? i * swidth : 0u);
-                uint32_t da = c->dst + (dinc ? i * swidth : 0u);
-                s5l8702_mem_read(sa, (int)swidth, &v);
-                s5l8702_mem_write(da, (int)swidth, v);
+            /* Memory-to-memory move in plain RAM: one memcpy instead of word-by-word bus hops. */
+            int copied = 0;
+            if (sinc && dinc) {
+                const uint8_t *src = s5l8702_ram_ptr(c->src, bytes);
+                uint8_t *dst = s5l8702_ram_ptr(c->dst, bytes);
+                if (src && dst &&
+                    ((uint64_t)c->dst + bytes <= c->src ||
+                     (uint64_t)c->src + bytes <= c->dst) &&
+                    ((uintptr_t)dst + bytes <= (uintptr_t)src ||
+                     (uintptr_t)src + bytes <= (uintptr_t)dst)) {
+                    memcpy(dst, src, bytes);
+                    copied = 1;
+                }
+            }
+            if (!copied) {
+                for (uint32_t i = 0; i < count; i++) {
+                    uint32_t v = 0;
+                    uint32_t sa = c->src + (sinc ? i * swidth : 0u);
+                    uint32_t da = c->dst + (dinc ? i * swidth : 0u);
+                    s5l8702_mem_read(sa, (int)swidth, &v);
+                    s5l8702_mem_write(da, (int)swidth, v);
+                }
             }
             if (sinc) c->src += bytes;
             if (dinc) c->dst += bytes;
@@ -5945,7 +5946,7 @@ void s5l8702_pmu_tick(void) {
     /* A moved cable does not wait for the next gauge reading: a quick pull and
      * replug between two readings would be no edge at all for the guest. */
     if (++power_poll_ticks >= 50u ||
-        pmu_live_cable() != (s5l.batt_state != 'u')) {
+        (!s5l_host_contract && pmu_live_cable() != (s5l.batt_state != 'u'))) {
         power_poll_ticks = 0;
         s5l_host_power_poll();
     }
