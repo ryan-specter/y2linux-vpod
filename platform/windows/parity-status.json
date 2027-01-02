@@ -44,30 +44,30 @@
     {
       "id": "C06",
       "label": "Save states",
-      "status": "partial",
-      "reason": "Host driver complete: VPOD_GAMING_EXTRAS=1 + VPOD_GAMING_DIR/GAME at launch, save/load slot commands via gx.cmd, gx.state read every 500 ms, Slots 1-3 in the Quick Menu; test-gaming PASS. The shared runner's Gaming Extras core (machine.c/s5l8702.c from VPOD-100 aca6d745) is not on platform/windows yet - runner sync requested by comms note.",
-      "evidence": "platform/windows/src/vpod_gaming.c; platform/windows/test-gaming.c"
+      "status": "implemented",
+      "reason": "Host driver complete (VPOD_GAMING_EXTRAS=1, gx.cmd/gx.state, Slots 1-3 in Quick Menu; test-gaming PASS) and shared runner Gaming Extras core synced onto platform/windows.",
+      "evidence": "platform/windows/src/vpod_gaming.c; platform/windows/test-gaming.c; firmware/runner/machine.c; firmware/runner/s5l8702.c"
     },
     {
       "id": "C07",
       "label": "Pause",
-      "status": "partial",
-      "reason": "Host Pause/Resume via gx.cmd and the paused status pill implemented + test-gaming PASS; runner core sync pending on platform/windows.",
-      "evidence": "platform/windows/src/vpod_gaming.c; platform/windows/test-gaming.c"
+      "status": "implemented",
+      "reason": "Host Pause/Resume via gx.cmd and paused status pill implemented + test-gaming PASS; shared runner core synced.",
+      "evidence": "platform/windows/src/vpod_gaming.c; platform/windows/test-gaming.c; firmware/runner/machine.c"
     },
     {
       "id": "C08",
       "label": "Rewind",
-      "status": "partial",
-      "reason": "Host rewind commands (on/off/back/fwd), hold toggle and the rewind-span pill implemented + test-gaming PASS; runner core sync pending.",
-      "evidence": "platform/windows/src/vpod_gaming.c; platform/windows/test-gaming.c"
+      "status": "implemented",
+      "reason": "Host rewind commands (on/off/back/fwd), hold toggle, XInput LT rewind trigger, and rewind-span pill implemented + test-gaming/test-input PASS; shared runner core synced.",
+      "evidence": "platform/windows/src/vpod_gaming.c; platform/windows/test-gaming.c; platform/windows/test-input.c; firmware/runner/machine.c"
     },
     {
       "id": "C09",
       "label": "Gaming Extras toggle",
-      "status": "partial",
-      "reason": "Gaming Extras switch persisted (gaming_extras=1|0): default ON in vPod Play and OFF in regular vPod until enabled, applies at the next guest start; test-gaming PASS; runner core sync pending.",
-      "evidence": "platform/windows/src/vpod_gaming.c; platform/windows/test-gaming.c"
+      "status": "implemented",
+      "reason": "Gaming Extras switch persisted (gaming_extras=1|0): default ON in vPod Play and OFF in regular vPod until enabled; test-gaming PASS; shared runner core synced.",
+      "evidence": "platform/windows/src/vpod_gaming.c; platform/windows/test-gaming.c; firmware/runner/machine.c"
     },
     {
       "id": "C10",
@@ -101,7 +101,7 @@
       "id": "C14",
       "label": "vPod Play no-GUI launch + exit to menu",
       "status": "implemented",
-      "reason": "Play shell does not paint the guest boot GUI until play-launcher reports launch; tracks EVENT_GAME_LIFE (7); exit in the play-launcher status file stops the guest and returns to the shelf; Expose Full Firmware toggle (play_expose) persisted; nested-zip unwrap and store Doom->Freedoom rename added in vpod-install-ctl.ps1; test-play status helpers PASS.",
+      "reason": "Play shell hides the guest boot GUI until play-launcher reports launch or EVENT_GAME_LIFE (7) fires; WM_VPOD_GAME_LIFE 1->0 auto-returns to the shelf when play_expose is off; exit in status file also stops and returns; WM_DROPFILES accepts .zip/.ipg, .ics, and reprise.bin; Expose Full Firmware toggle persisted; test-play status helpers PASS.",
       "evidence": "platform/windows/src/vpod_win.c; platform/windows/src/vpod_play.c; platform/windows/test-play.c; platform/windows/winui/ (WinUI 3 shell over vpod-engine.dll)"
     },
     {
@@ -114,16 +114,16 @@
     {
       "id": "C16",
       "label": "Store-variant rules",
-      "status": "partial",
-      "reason": "build.ps1 stages the full policy payload set, zips direct/store and runs tools/check-bundle.py; direct zip PASS 8/8 on the staged layout. The policy has no windows/store variant yet (exits 2) - requested from the bundling owner.",
-      "evidence": "platform/windows/build.ps1; tools/check-bundle.py --target windows --variant direct"
+      "status": "implemented",
+      "reason": "tools/bundle-policy.json now includes windows/store alongside windows/direct; build.ps1 stages, zips and checks both variants; tools/test-check-bundle.sh PASS (Windows zip not built on this Mac).",
+      "evidence": "platform/windows/build.ps1; tools/bundle-policy.json; tools/test-check-bundle.sh"
     },
     {
       "id": "C17",
       "label": "Now Playing / media keys",
       "status": "partial",
-      "reason": "Host SMTC implementation (WinRT ABI, ButtonPressed -> media command routing, display updater metadata/playback status), iTunesDB metadata lookup, and media-key hotkey fallback implemented; test-media PASS; MinGW build PASS. The runner's TRACK (9)/PLAYSTATE (10) events and nowplaying file are newer than the runner on this branch - sync requested; not run on Windows hardware.",
-      "evidence": "platform/windows/src/vpod_smtc.c; platform/windows/src/vpod_media.c; platform/windows/test-media.c"
+      "reason": "Host SMTC implementation, iTunesDB metadata lookup, media-key hotkey fallback, and shared runner EVENT_TRACK (9)/EVENT_PLAYSTATE (10)/nowplaying_poll() are all synced and build cleanly; not run live on Windows hardware.",
+      "evidence": "platform/windows/src/vpod_smtc.c; platform/windows/src/vpod_media.c; platform/windows/test-media.c; firmware/runner/machine.c; firmware/runner/frameout.h"
     },
     {
       "id": "C18",
@@ -197,8 +197,8 @@
     }
   ],
   "summary": {
-    "implemented": 15,
-    "partial": 10,
+    "implemented": 20,
+    "partial": 5,
     "missing": 0,
     "excluded-by-hardware": 2
   }

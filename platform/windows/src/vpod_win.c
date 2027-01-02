@@ -22,6 +22,7 @@
 
 #include <windows.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <shlobj.h>
@@ -123,6 +124,7 @@ typedef struct {
 #define EVENT_PLAYSTATE 10u  /* FRAMEOUT_EVENT_PLAYSTATE: 1 playing, 0 stopped */
 #define WM_VPOD_TRACK (WM_APP + 3)
 #define WM_VPOD_PLAYSTATE (WM_APP + 4)
+#define WM_VPOD_GAME_LIFE (WM_APP + 5)
 
 #ifndef VPOD_STORE_BUILD
 #define VPOD_STORE_BUILD 0
@@ -136,6 +138,7 @@ typedef struct {
 #define TIMER_GAMING 3
 #define TIMER_INSTALL 4
 #define TIMER_MEDIA_RELEASE 5
+#define TIMER_GAMEPAD 6
 #define WM_VPOD_MEDIA (WM_APP + 1)
 #define WM_VPOD_INSTALL_DONE (WM_APP + 2)
 
@@ -263,6 +266,7 @@ typedef struct {
     int            sleep_held;
     int            game_life;
     int            clicker_on;
+    VpodGamepadState gpad;
 
     /* Numeric install progress (C12) */
     volatile LONG  install_phase;
@@ -298,6 +302,8 @@ static void show_get_more_at(AppState *a, POINT screen_pt);
 static void show_quick_menu_at(AppState *a, POINT screen_pt, int include_quit);
 static void play_reload(AppState *a);
 static void play_enter(AppState *a, int on);
+static void play_select(AppState *a, int delta);
+static void play_launch_selected(AppState *a);
 static void play_launch_selected(AppState *a);
 static void play_back_to_shelf(AppState *a);
 static void play_add_more(AppState *a);
@@ -566,7 +572,12 @@ static DWORD WINAPI frame_reader_proc(LPVOID arg) {
                     InterlockedExchange(&a->backlight_level, (LONG)(val & 0xffu));
                     InvalidateRect(a->hwnd, &a->screen_rect, FALSE);
                 }
-                if (kind == EVENT_GAME_LIFE) a->game_life = val ? 1 : 0;
+                if (kind == EVENT_GAME_LIFE) {
+                    int prev = a->game_life;
+                    int cur = val ? 1 : 0;
+                    a->game_life = cur;
+                    PostMessageA(a->hwnd, WM_VPOD_GAME_LIFE, (WPARAM)cur, (LPARAM)prev);
+                }
                 if (kind == EVENT_CLICKER) {
                     int on = val ? 1 : 0;
                     if (a->clicker_on && !on && a->dragging_wheel) {
@@ -1562,7 +1573,7 @@ static void paint_window(AppState *a, HDC hdc) {
     } else if (a->play_mode && !a->play_running) {
         paint_play_shelf(a, hdc);
     } else if (a->play_mode && a->play_running && !a->play_expose &&
-               !vpod_play_status_launched(a->play_status)) {
+               !a->game_life && !vpod_play_status_launched(a->play_status)) {
         paint_play_starting(a, hdc);
     } else {
     EnterCriticalSection(&a->fb_lock);
@@ -1947,19 +1958,7 @@ static void gm_change(AppState *a, const char *kind, const char *id, int remove,
 /* Games > Install from File...: pick an unencrypted zip or .ipg bundle,
  * check it the way the RepriseOS homebrew installer accepts a package,
  * ask, then install it with the progress card. */
-static void gm_install_file(AppState *a) {
-    char file[MAX_PATH];
-    file[0] = '\0';
-    OPENFILENAMEA ofn;
-    memset(&ofn, 0, sizeof ofn);
-    ofn.lStructSize = sizeof ofn;
-    ofn.hwndOwner = a->hwnd;
-    ofn.lpstrFilter = "Game bundles (*.zip;*.ipg)\0*.zip;*.ipg\0All files (*.*)\0*.*\0";
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = sizeof file;
-    ofn.lpstrTitle = "Install a Game from a File";
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameA(&ofn)) return;
+static void gm_install_path(AppState *a, const char *file) {
     char out[1024];
     if (vpod_ext_catalog_cmd2(&a->ext, "--inspect-file", file, NULL, out, sizeof out) != 0) {
         const char *why = strncmp(out, "error\t", 6) == 0 ? out + 6
@@ -1985,6 +1984,22 @@ static void gm_install_file(AppState *a) {
     install_begin(a, 2, kind, id, 0, name, file, bytes);
 }
 
+static void gm_install_file(AppState *a) {
+    char file[MAX_PATH];
+    file[0] = '\0';
+    OPENFILENAMEA ofn;
+    memset(&ofn, 0, sizeof ofn);
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = a->hwnd;
+    ofn.lpstrFilter = "Game bundles (*.zip;*.ipg)\0*.zip;*.ipg\0All files (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = sizeof file;
+    ofn.lpstrTitle = "Install a Game from a File";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameA(&ofn)) return;
+    gm_install_path(a, file);
+}
+
 /* Update every installed RepriseOS extension, game and app that has a newer
  * version in the catalog (C11): the catalog tool stages each one and the
  * host applies the whole set behind the same progress card. */
@@ -2006,19 +2021,7 @@ static void gm_update_all(AppState *a) {
 /* Import Calendar (.ics)...: pick a local calendar, stop the guest, copy it
  * into <drive>/Calendars/<own name>.ics with the shared C helper, then start
  * the guest again. */
-static void calendar_import_file(AppState *a) {
-    char file[MAX_PATH];
-    file[0] = '\0';
-    OPENFILENAMEA ofn;
-    memset(&ofn, 0, sizeof ofn);
-    ofn.lStructSize = sizeof ofn;
-    ofn.hwndOwner = a->hwnd;
-    ofn.lpstrFilter = "Calendar files (*.ics)\0*.ics\0All files (*.*)\0*.*\0";
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = sizeof file;
-    ofn.lpstrTitle = "Import Calendar (.ics)";
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameA(&ofn)) return;
+static void calendar_import_path(AppState *a, const char *file) {
     char drive[MAX_PATH];
     gm_drive_folder(a, drive, sizeof drive);
     int was_running = a->runner_proc != NULL;
@@ -2037,6 +2040,123 @@ static void calendar_import_file(AppState *a) {
                  ? "Imported %s \xE2\x80\x94 vPod restarted to show it in Calendars."
                  : "Imported %s into Calendars on the vPod drive.", saved);
         MessageBoxA(a->hwnd, msg, "Calendars", MB_OK | MB_ICONINFORMATION);
+    }
+}
+
+static void calendar_import_file(AppState *a) {
+    char file[MAX_PATH];
+    file[0] = '\0';
+    OPENFILENAMEA ofn;
+    memset(&ofn, 0, sizeof ofn);
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = a->hwnd;
+    ofn.lpstrFilter = "Calendar files (*.ics)\0*.ics\0All files (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = sizeof file;
+    ofn.lpstrTitle = "Import Calendar (.ics)";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameA(&ofn)) return;
+    calendar_import_path(a, file);
+}
+
+static void handle_drop_file(AppState *a, const char *path) {
+    if (!path || !*path) return;
+    const char *base = strrchr(path, '\\');
+    const char *alt = strrchr(path, '/');
+    if (alt && (!base || alt > base)) base = alt;
+    base = base ? base + 1 : path;
+    const char *ext = strrchr(base, '.');
+    if (ext && (_stricmp(ext, ".zip") == 0 || _stricmp(ext, ".ipg") == 0)) {
+        gm_install_path(a, path);
+        return;
+    }
+    if (ext && _stricmp(ext, ".ics") == 0) {
+        calendar_import_path(a, path);
+        return;
+    }
+    if (_stricmp(base, "reprise.bin") == 0) {
+        char dir[600], dst[760];
+        const char *dd = getenv("VPOD_DATA_DIR");
+        if (dd && *dd) snprintf(dir, sizeof dir, "%s", dd);
+        else exe_dir(dir, sizeof dir);
+        if (!dir[0]) return;
+        if (MessageBoxA(a->hwnd,
+                        "Replace reprise.bin with the dropped firmware file and restart?",
+                        "Import Firmware", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+        int was_running = a->runner_proc != NULL;
+        stop_runner(a);
+        snprintf(dst, sizeof dst, "%s\\reprise.bin", dir);
+        if (!CopyFileA(path, dst, FALSE)) {
+            MessageBoxA(a->hwnd, "Could not copy reprise.bin into the vPod data folder.",
+                        "Import Firmware", MB_OK | MB_ICONWARNING);
+            if (was_running) start_runner(a);
+            return;
+        }
+        if (a->store_build) a->dev_unlocked = 1;
+        a->system = SYS_REPRISE;
+        a->repriseos = 1;
+        if (a->play_mode && !a->play_running) play_reload(a);
+        else if (was_running) start_runner(a);
+        InvalidateRect(a->hwnd, NULL, FALSE);
+        return;
+    }
+    MessageBoxA(a->hwnd, "Drop a .zip or .ipg game, a .ics calendar, or reprise.bin.",
+                "Unsupported File", MB_OK | MB_ICONINFORMATION);
+}
+
+typedef struct {
+    WORD  wButtons;
+    BYTE  bLeftTrigger;
+    BYTE  bRightTrigger;
+    SHORT sThumbLX;
+    SHORT sThumbLY;
+    SHORT sThumbRX;
+    SHORT sThumbRY;
+} VpodXInputGamepad;
+
+typedef struct {
+    DWORD             dwPacketNumber;
+    VpodXInputGamepad Gamepad;
+} VpodXInputState;
+
+static void gamepad_poll(AppState *a) {
+    typedef DWORD (WINAPI *GetStateFn)(DWORD, VpodXInputState *);
+    static int resolved = 0;
+    static GetStateFn fn = NULL;
+    if (!resolved) {
+        resolved = 1;
+        HMODULE mod = LoadLibraryA("xinput1_4.dll");
+        if (!mod) mod = LoadLibraryA("xinput9_1_0.dll");
+        if (mod) fn = (GetStateFn)(void (*)(void))GetProcAddress(mod, "XInputGetState");
+    }
+    if (!fn) return;
+    VpodXInputState st;
+    memset(&st, 0, sizeof st);
+    if (fn(0, &st) != ERROR_SUCCESS) {
+        memset(&a->gpad, 0, sizeof a->gpad);
+        return;
+    }
+    VpodGamepadAction acts[16];
+    int n = vpod_gamepad_step(&a->gpad, st.Gamepad.wButtons,
+                              st.Gamepad.bLeftTrigger, st.Gamepad.sThumbRX,
+                              st.Gamepad.sThumbRY, acts, 16);
+    for (int i = 0; i < n; i++) {
+        if (acts[i].kind == VPOD_PAD_ACT_QUICK_MENU) {
+            POINT pt = { a->body_rect.left + 20, a->body_rect.top + 20 };
+            ClientToScreen(a->hwnd, &pt);
+            show_quick_menu_at(a, pt, 1);
+        } else if (acts[i].kind == VPOD_PAD_ACT_REWIND_BACK) {
+            if (a->gaming_extras && a->runner_proc) gaming_send(a, "rewind", "back");
+        } else if (acts[i].kind == VPOD_PAD_ACT_BYTE) {
+            if (a->play_mode && !a->play_running) {
+                if (acts[i].value == 'q') play_select(a, -1);
+                else if (acts[i].value == 'e') play_select(a, 1);
+                else if (acts[i].value == '\n') play_launch_selected(a);
+                else if (acts[i].value == 'M') play_enter(a, 0);
+            } else if (!a->hold_on) {
+                send_byte(a, (unsigned char)acts[i].value);
+            }
+        }
     }
 }
 
@@ -3188,6 +3308,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == TIMER_DRIVE) { drive_watch_tick(a); if (a->play_mode) play_poll_status(a); }
         if (wp == TIMER_GAMING) { gaming_read_state(a); if (a->play_mode) play_poll_status(a); }
         if (wp == TIMER_INSTALL) install_tick(a);
+        if (wp == TIMER_GAMEPAD) gamepad_poll(a);
         if (wp == TIMER_MEDIA_RELEASE) {
             KillTimer(hwnd, TIMER_MEDIA_RELEASE);
             if (a->pending_release_byte) {
@@ -3211,6 +3332,21 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         a->media_playing = wp ? 1 : 0;
         media_publish(a);
         return 0;
+    case WM_VPOD_GAME_LIFE:
+        if (wp != 0 && a->play_mode && a->play_running)
+            InvalidateRect(hwnd, &a->screen_rect, FALSE);
+        else if (wp == 0 && lp != 0 && a->play_mode && a->play_running && !a->play_expose)
+            play_back_to_shelf(a);
+        return 0;
+    case WM_DROPFILES: {
+        HDROP hdrop = (HDROP)wp;
+        char path[MAX_PATH];
+        path[0] = '\0';
+        UINT got = DragQueryFileA(hdrop, 0, path, sizeof path);
+        DragFinish(hdrop);
+        if (got > 0 && path[0]) handle_drop_file(a, path);
+        return 0;
+    }
     case WM_VPOD_INSTALL_DONE:
         install_finish(a);
         return 0;
@@ -3416,6 +3552,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         KillTimer(hwnd, TIMER_GAMING);
         KillTimer(hwnd, TIMER_INSTALL);
         KillTimer(hwnd, TIMER_MEDIA_RELEASE);
+        KillTimer(hwnd, TIMER_GAMEPAD);
         vpod_smtc_shutdown();
         InterlockedExchange(&a->running, 0);
         stop_runner(a);
@@ -3520,10 +3657,12 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR cmdline, int show) {
         WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
         sx, sy, WIN_W, WIN_H, NULL, NULL, hinst, NULL);
     if (!g_app.hwnd) return 1;
+    DragAcceptFiles(g_app.hwnd, TRUE);
 
     apply_window_material(&g_app);
     SetTimer(g_app.hwnd, TIMER_POWER, 1000, NULL);
     SetTimer(g_app.hwnd, TIMER_DRIVE, 2000, NULL);
+    SetTimer(g_app.hwnd, TIMER_GAMEPAD, 16, NULL);
     ShowWindow(g_app.hwnd, show);
     UpdateWindow(g_app.hwnd);
     g_app.media_active = 1;

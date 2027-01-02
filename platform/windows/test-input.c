@@ -192,6 +192,25 @@ int main(void) {
         remove(sp);
     }
 
+    /* XInput gamepad mapper: buttons, triggers, Start, and right-stick wheel. */
+    {
+        VpodGamepadState gs;
+        VpodGamepadAction ga[16];
+        memset(&gs, 0, sizeof gs);
+        int m = vpod_gamepad_step(&gs, VPOD_PAD_A | VPOD_PAD_START, 0, 0, 0, ga, 16);
+        CHECK(m == 2 && ga[0].kind == VPOD_PAD_ACT_BYTE && ga[0].value == '\n' &&
+              ga[1].kind == VPOD_PAD_ACT_QUICK_MENU, "pad A + Start down");
+        m = vpod_gamepad_step(&gs, VPOD_PAD_A | VPOD_PAD_START, 0, 0, 0, ga, 16);
+        CHECK(m == 0, "pad held emits no repeat");
+        m = vpod_gamepad_step(&gs, VPOD_PAD_X | VPOD_PAD_Y, 200, 0, 32767, ga, 16);
+        CHECK(m == 3 && ga[0].value == 0 && ga[1].value == 'P' &&
+              ga[2].kind == VPOD_PAD_ACT_REWIND_BACK, "pad A up, XY down, LT rewind");
+        m = vpod_gamepad_step(&gs, VPOD_PAD_X, 200, 32767, 0, ga, 16);
+        CHECK(m == 8 && ga[0].value == 'e' && ga[7].value == 'e', "pad right stick CW quarter turn");
+        m = vpod_gamepad_step(&gs, 0, 0, 0, 0, ga, 16);
+        CHECK(m == 1 && ga[0].value == 'p', "pad XY release emits p once");
+    }
+
     if (fails) {
         printf("test-input: FAIL (%d)\n", fails);
         return 1;

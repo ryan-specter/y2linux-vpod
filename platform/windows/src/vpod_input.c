@@ -437,3 +437,72 @@ int vpod_get_more_update_count(const VpodGetMoreRow *rows, int count) {
         if (strcmp(rows[i].state, "update") == 0) n++;
     return n;
 }
+
+static int gp_push(VpodGamepadAction *out, int n, int max_out, int kind, int value) {
+    if (n < max_out) {
+        out[n].kind = kind;
+        out[n].value = value;
+        return n + 1;
+    }
+    return n;
+}
+
+/* Map an XInput snapshot into runner key bytes and host actions. Edges are
+ * tracked in st so repeated polls do not spam held buttons. */
+int vpod_gamepad_step(VpodGamepadState *st, unsigned buttons,
+                      unsigned char lt, short rx, short ry,
+                      VpodGamepadAction *out, int max_out) {
+    if (!st || !out || max_out <= 0) return 0;
+    unsigned prev = st->prev_buttons;
+    unsigned down = buttons & ~prev;
+    unsigned up   = prev & ~buttons;
+    int n = 0;
+
+    if (down & VPOD_PAD_A) n = gp_push(out, n, max_out, VPOD_PAD_ACT_BYTE, '\n');
+    if (up   & VPOD_PAD_A) n = gp_push(out, n, max_out, VPOD_PAD_ACT_BYTE, 0);
+    if (down & VPOD_PAD_B) n = gp_push(out, n, max_out, VPOD_PAD_ACT_BYTE, 'M');
+    if (up   & VPOD_PAD_B) n = gp_push(out, n, max_out, VPOD_PAD_ACT_BYTE, 'm');
+    if (down & (VPOD_PAD_X | VPOD_PAD_Y)) n = gp_push(out, n, max_out, VPOD_PAD_ACT_BYTE, 'P');
+    if ((up & (VPOD_PAD_X | VPOD_PAD_Y)) && !(buttons & (VPOD_PAD_X | VPOD_PAD_Y)))
+        n = gp_push(out, n, max_out, VPOD_PAD_ACT_BYTE, 'p');
+
+    if (down & (VPOD_PAD_DPAD_UP | VPOD_PAD_LB))   n = gp_push(out, n, max_out, VPOD_PAD_ACT_BYTE, 'q');
+    if (down & (VPOD_PAD_DPAD_DOWN | VPOD_PAD_RB)) n = gp_push(out, n, max_out, VPOD_PAD_ACT_BYTE, 'e');
+    if (down & VPOD_PAD_DPAD_LEFT)  n = gp_push(out, n, max_out, VPOD_PAD_ACT_BYTE, 'B');
+    if (up   & VPOD_PAD_DPAD_LEFT)  n = gp_push(out, n, max_out, VPOD_PAD_ACT_BYTE, 'b');
+    if (down & VPOD_PAD_DPAD_RIGHT) n = gp_push(out, n, max_out, VPOD_PAD_ACT_BYTE, 'F');
+    if (up   & VPOD_PAD_DPAD_RIGHT) n = gp_push(out, n, max_out, VPOD_PAD_ACT_BYTE, 'f');
+
+    if (down & VPOD_PAD_START) n = gp_push(out, n, max_out, VPOD_PAD_ACT_QUICK_MENU, 0);
+    int lt_on = lt >= 128;
+    if (lt_on && !st->prev_lt) n = gp_push(out, n, max_out, VPOD_PAD_ACT_REWIND_BACK, 0);
+
+    double mag = hypot((double)rx, (double)ry);
+    if (mag > 16000.0) {
+        int raw = vpod_wheel_raw96_from_xy((double)rx, -(double)ry);
+        if (!st->stick_active) {
+            st->stick_active = 1;
+            st->stick_raw = raw;
+        } else {
+            int d = raw - st->stick_raw;
+            if (d > 48) d -= 96;
+            if (d < -48) d += 96;
+            while (d >= 3 && n < max_out) {
+                n = gp_push(out, n, max_out, VPOD_PAD_ACT_BYTE, 'e');
+                st->stick_raw = (st->stick_raw + 3) % 96;
+                d -= 3;
+            }
+            while (d <= -3 && n < max_out) {
+                n = gp_push(out, n, max_out, VPOD_PAD_ACT_BYTE, 'q');
+                st->stick_raw = (st->stick_raw + 93) % 96;
+                d += 3;
+            }
+        }
+    } else {
+        st->stick_active = 0;
+    }
+
+    st->prev_buttons = buttons;
+    st->prev_lt = lt_on;
+    return n;
+}

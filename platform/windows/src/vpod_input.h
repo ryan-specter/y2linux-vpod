@@ -98,6 +98,44 @@ int  vpod_settings_get_int(const char *path, const char *key, int def);
 int  vpod_settings_set_bool(const char *path, const char *key, int val);
 int  vpod_settings_set_int(const char *path, const char *key, int val);
 
+/* Standard XInput bitmasks kept portable so POSIX tests cover the mapper. */
+enum {
+    VPOD_PAD_DPAD_UP    = 0x0001,
+    VPOD_PAD_DPAD_DOWN  = 0x0002,
+    VPOD_PAD_DPAD_LEFT  = 0x0004,
+    VPOD_PAD_DPAD_RIGHT = 0x0008,
+    VPOD_PAD_START      = 0x0010,
+    VPOD_PAD_LB         = 0x0100,
+    VPOD_PAD_RB         = 0x0200,
+    VPOD_PAD_A          = 0x1000,
+    VPOD_PAD_B          = 0x2000,
+    VPOD_PAD_X          = 0x4000,
+    VPOD_PAD_Y          = 0x8000
+};
+
+enum {
+    VPOD_PAD_ACT_NONE = 0,
+    VPOD_PAD_ACT_BYTE,        /* value: runner key byte */
+    VPOD_PAD_ACT_QUICK_MENU,  /* Start pressed */
+    VPOD_PAD_ACT_REWIND_BACK  /* LT crossed threshold */
+};
+
+typedef struct {
+    unsigned prev_buttons;
+    int      prev_lt;
+    int      stick_raw;
+    int      stick_active;
+} VpodGamepadState;
+
+typedef struct {
+    int kind;
+    int value;
+} VpodGamepadAction;
+
+int  vpod_gamepad_step(VpodGamepadState *st, unsigned buttons,
+                       unsigned char lt, short rx, short ry,
+                       VpodGamepadAction *out, int max_out);
+
 #ifdef __cplusplus
 }
 #endif
