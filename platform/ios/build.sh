@@ -83,7 +83,7 @@ mkdir -p "$obj/o"
 # ---- runner ----
 srcs="acc armemu cable cpu dev_arc dev_backlight dev_bcm dev_dma dev_dwc2 dev_gpio
 dev_i2c dev_i2s dev_ide dev_soc dev_usb disk_extent dock dram_backing frameout hle
-hostprof image_patch interp jit jobs machine main media privtrap pv rb_root s5l8702
+hostprof image_patch interp jit jobs machine main media privtrap pv rb_root s5l8702 alac
 uartc usb_bridge_stub usb_bridge_dwc2 usb_classic usb_role vcpu vdisk video vpu"
 runner="$root/firmware/runner"
 echo "vpod-ios: compiling the runner ($mode)"
