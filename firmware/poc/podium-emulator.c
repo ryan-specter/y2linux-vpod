@@ -512,15 +512,18 @@ static int drive_path(char *out, size_t size)
 
 /* The folder-drive root: the card's own file system root, presented to the
  * guest as a FAT32 volume built from it (vdisk.c), so the card needs no vPod
- * partition and its existing contents stay in place. Usable only when it is a
- * writable directory that is a mount point of its own file system (not a
- * plain folder on the rootfs). PODIUM_CARD overrides the default /media/sd,
+ * partition and its existing contents stay in place. On Y1 the guest drive is
+ * the "vPod Disk" folder on the card, not the card root. Usable only when it
+ * is a writable directory that is a mount point of its own file system (not a
+ * plain folder on the rootfs). PODIUM_CARD names the folder drive (on Y1 the
+ * default is "vPod Disk"; elsewhere it overrides /media/sd),
  * PODIUM_FOLDER_DRIVE=0 disables folder mode, and an explicit disk image or
  * folder disk keeps the old path. */
 static int card_folder_drive(char *out, size_t size)
 {
     const char *off = getenv("PODIUM_FOLDER_DRIVE");
     const char *card;
+    const char *folder;
     struct stat st, parent;
     struct statvfs vfs;
     char parent_path[PATH_MAX];
@@ -530,9 +533,19 @@ static int card_folder_drive(char *out, size_t size)
         return 0;
     if (getenv("PODIUM_DISK_IMAGE") || getenv("PODIUM_DISK"))
         return 0;
+#if defined(IR_DEV_FOLDER_DISK_ONLY) && IR_DEV_FOLDER_DISK_ONLY
+    /* Y1 mounts the card at IR_DEV_SD_DIR and keeps the drive in its
+     * "vPod Disk" folder on the card. */
+    card = IR_DEV_SD_DIR;
+    folder = getenv("PODIUM_CARD");
+    if (!folder || !*folder || !strcmp(folder, card))
+        folder = IR_DEV_VPOD_FOLDER;
+#else
     card = getenv("PODIUM_CARD");
     if (!card || !*card)
         card = "/media/sd";
+    folder = card;
+#endif
     if (strlen(card) >= size || stat(card, &st) != 0 || !S_ISDIR(st.st_mode))
         return 0;
     if (access(card, R_OK | W_OK | X_OK) != 0)
@@ -543,7 +556,12 @@ static int card_folder_drive(char *out, size_t size)
             (int)sizeof(parent_path) ||
         stat(parent_path, &parent) != 0 || st.st_dev == parent.st_dev)
         return 0;                       /* not a mount point of its own volume */
-    snprintf(out, size, "%s", card);
+#if defined(IR_DEV_FOLDER_DISK_ONLY) && IR_DEV_FOLDER_DISK_ONLY
+    if (strlen(folder) >= size || stat(folder, &st) != 0 ||
+        !S_ISDIR(st.st_mode) || access(folder, R_OK | W_OK | X_OK) != 0)
+        return 0;
+#endif
+    snprintf(out, size, "%s", folder);
     return 1;
 }
 

@@ -800,7 +800,9 @@ static void daemon_handle_ctl(int fd, char *req)
         }
         inni_bt_connect_device(bd);
         reply_progress(fd, 15, "Connecting");
-        for (int waited = 0; waited < 9000 && !g_stop && ctl_client_alive(fd); waited += 100) {
+        /* Real headphones can take more than 9 seconds to reconnect. Stay
+         * inside the 30 second menu timeout and the 35 second runner limit. */
+        for (int waited = 0; waited < 20000 && !g_stop && ctl_client_alive(fd); waited += 100) {
             sleep_ms(100);
             if (inni_bt_is_connected() && inni_bt_get_active_bdaddr(active) &&
                 memcmp(active, bd, 6) == 0) {
@@ -811,7 +813,7 @@ static void daemon_handle_ctl(int fd, char *req)
             if (!inni_bt_is_enabled() || inni_bt_get_state() == INNI_BT_STATE_ERROR)
                 break;
             if (waited % 1000 == 0)
-                reply_progress(fd, 15 + waited / 120, "Connecting");
+                reply_progress(fd, 15 + waited * 80 / 20000, "Connecting");
         }
         reply_error(fd, "The device did not connect");
         return;

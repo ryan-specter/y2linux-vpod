@@ -40,7 +40,8 @@ mkdir -p /data /run /media /usr/bin
 [ -e /data/iridium ] || ln -s "$VPOD_ROOT/state" /data/iridium
 [ -e /run/podium ]   || ln -s "$VPOD_RUN" /run/podium
 [ -e /media/sd ]     || ln -s /mnt/sdcard /media/sd
-[ -e "$VPOD_ROOT/disk" ] || ln -s "$VPOD_DISK" "$VPOD_ROOT/disk"
+# FAT32 cannot hold symlinks; the disk link is optional on the folder drive.
+[ -e "$VPOD_ROOT/disk" ] || ln -s "$VPOD_DISK" "$VPOD_ROOT/disk" 2>/dev/null || true
 
 # Link helper binaries into /usr/bin on tmpfs so internal exec() calls resolve
 for tool in podium-conduit podium-emulator podium-library podium-radio podium-flagdisk \
@@ -64,7 +65,7 @@ export PATH="$VPOD_BIN:$PATH"
 export PODIUM_DATA_DIR="$VPOD_ROOT"
 export PODIUM_RUN_DIR="$VPOD_RUN"
 export PODIUM_CONFIG_DIR="$VPOD_ROOT/config"
-export PODIUM_CARD="/mnt/sdcard"
+export PODIUM_CARD="$VPOD_DISK"
 export PODIUM_AUDIO_PLAYER="$VPOD_BIN/inni-pcm-sink"
 export PODIUM_RADIO_CTL="$VPOD_BIN/podium-radio-ctl"
 export VPOD_RADIO_CTL="$VPOD_BIN/podium-radio-ctl"

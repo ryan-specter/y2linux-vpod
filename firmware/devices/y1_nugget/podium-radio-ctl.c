@@ -165,9 +165,9 @@ int main(int argc, char **argv)
         }
         sent += (size_t)w;
     }
-    shutdown(fd, SHUT_WR);
-
-    bool any = false, saw_error = false;
+    /* Do not half-close: the daemon peeks for EOF to notice a cancelled
+     * client, and keeps its own side open while it is still working. */
+    bool saw_error = false;
     char line[32];
     size_t line_len = 0;
     char buf[2048];
@@ -180,7 +180,6 @@ int main(int argc, char **argv)
         }
         if (r == 0)
             break;
-        any = true;
         for (ssize_t i = 0; i < r; i++) {
             char c = buf[i];
             if (c == '\n') {
@@ -204,9 +203,7 @@ int main(int argc, char **argv)
         }
     }
     close(fd);
-    if (!any) {
-        fputs("error\tThe radio service did not answer\n", stdout);
-        return 1;
-    }
+    /* Several read verbs (bt-list, fm-stations, wireless-cached) answer
+     * with no lines when there is nothing to list, matching the Y2 helper. */
     return saw_error ? 1 : 0;
 }

@@ -5225,12 +5225,22 @@ static int package_wants_fat32(void)
 /* 1 when the card has a readable vPod volume (podium-drive's own check). */
 static int vpod_drive_ready(void)
 {
+#if defined(IR_DEV_FOLDER_DISK_ONLY) && IR_DEV_FOLDER_DISK_ONLY
+    /* Y1 has no split vPod partition: the guest drive is the card's
+     * "vPod Disk" folder. */
+    char sd[32];
+    return (sd_block_name(sd, sizeof sd) != NULL ||
+            access("/dev/mmcblk1", F_OK) == 0) &&
+           access(IR_DEV_SD_DIR, R_OK | W_OK | X_OK) == 0 &&
+           access(IR_DEV_VPOD_FOLDER, R_OK | W_OK | X_OK) == 0;
+#else
     char out[256] = "";
     if (run_capture("/usr/bin/podium-drive path 2>/dev/null", out, sizeof out) != 0)
         return 0;
     char *nl = strchr(out, '\n');
     if (nl) *nl = 0;
     return out[0] == '/';
+#endif
 }
 
 /* The same, after one repair: a card that lost power or was pulled out is put
