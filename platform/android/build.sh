@@ -229,14 +229,39 @@ else
         [ -f "$out/assets/$f" ] || die "store build needs $f: Rockbox and its forks boot by default"
         cp "$out/assets/$f" "$out/pkg/assets/$f"
     done
-    [ -f "$root/tools/store-copy.json" ] && cp "$root/tools/store-copy.json" "$out/pkg/assets/store-copy.json"
+    # Store listing copy: the plain store boots Rockbox by default; the
+    # vPod Play store variant boots RepriseOS, so it uses the Play copy
+    # (tools/vpod-store-copy --flavour vpod-play, docs/BUNDLING.md).
+    if [ -x "$root/tools/vpod-store-copy" ]; then
+        copy_flavour=vpod
+        [ "$play" = "1" ] && copy_flavour=vpod-play
+        python3 "$root/tools/vpod-store-copy" --flavour "$copy_flavour" --out "$out/pkg/assets/store-copy.json" ||
+            die "could not write store-copy.json"
+    elif [ -f "$root/tools/store-copy.json" ]; then
+        cp "$root/tools/store-copy.json" "$out/pkg/assets/store-copy.json"
+    fi
     # RepriseOS homebrew catalog (store-play lists homebrew games in-app);
     # store variants present Doom as Freedoom, as the preinstalled set does.
-    if [ -f "$root/firmware/poc/games/homebrew.json" ]; then
-        cp "$root/firmware/poc/games/homebrew.json" "$out/pkg/assets/homebrew.json"
+    # A sparse worktree may not check out firmware/poc/games, so fall back to
+    # the shared repository's copy.
+    hb_json="$root/firmware/poc/games/homebrew.json"
+    if [ ! -f "$hb_json" ]; then
+        hb_common=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null || true)
+        case "$hb_common" in
+        "") ;;
+        /*) ;;
+        *) hb_common="$root/$hb_common" ;;
+        esac
+        [ -n "$hb_common" ] && [ -f "$(dirname "$hb_common")/firmware/poc/games/homebrew.json" ] &&
+            hb_json="$(dirname "$hb_common")/firmware/poc/games/homebrew.json"
+    fi
+    if [ -f "$hb_json" ]; then
+        cp "$hb_json" "$out/pkg/assets/homebrew.json"
         if [ -x "$root/tools/games-preinstall" ]; then
             "$root/tools/games-preinstall" --variant store --catalog-json "$out/pkg/assets/homebrew.json" >/dev/null || true
         fi
+    else
+        die "missing RepriseOS homebrew catalog (firmware/poc/games/homebrew.json)"
     fi
 fi
 if [ -d "$out/assets/games-reprise" ]; then

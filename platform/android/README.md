@@ -12,7 +12,17 @@ build-tools `34.0.0`, NDK `26.1.10909125`, JDK 17.
 export ANDROID_HOME=/opt/homebrew/share/android-commandlinetools
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 ./platform/android/build.sh
+# vPod Play flavour (games-only shelf, RepriseOS default)
+VPOD_PLAY=1 ./platform/android/build.sh
+# Store variants: plain store boots Rockbox; store-play (VPOD_PLAY=1) boots RepriseOS
+VPOD_STORE_BUILD=1 ./platform/android/build.sh
+VPOD_PLAY=1 VPOD_STORE_BUILD=1 ./platform/android/build.sh
 ```
+
+Store builds write `store-copy.json` through `tools/vpod-store-copy`
+(`--flavour vpod-play` for store-play, so its default guest is RepriseOS) and
+check the finished APK with `tools/check-bundle.py --target android --variant
+play --flavour vpod|vpod-play`.
 
 Output: `platform/android/.build/vpod-0.10.0.apk` and the identical
 `.build/vpod-preview.apk` (versionName `0.10.0`, versionCode `1000`, minSdk 21,
@@ -59,29 +69,37 @@ Y2 launcher does (`test-drive-setup.sh` checks it on the build computer):
 - `podium-library` (shipped as `libvpodlibrary.so`) indexes `Music`,
   `Audiobooks`, `Movies` and `iPod_Control/Music` into a signed iTunesDB.
 
-**Get More…** in Controls offers the full catalog: **Click-wheel Games** (the
-iTunes Store games from the vPod repository), **Games** and **Apps** (RepriseOS
-homebrew), and **Extensions**. Choosing an item installs it after its required
-extensions, or removes it when it is installed. Click-wheel and homebrew zips
-land under `Reprise/Games/<id>` or `Reprise/Apps/<id>`; click-wheel manifests
-are cleaned (no `Digest2`, DRM and Verify cleared) and `.sinf`/`.p7b` files are
-dropped, the same as the Y2 and macOS installer. **Games** also has **Install
-from File…**: pick a local unencrypted zip or `.ipg` bundle (a RepriseOS
-homebrew package or a click-wheel bundle with no `.sinf` and DRM off); it is
-checked the way the RepriseOS installer accepts a package before anything is
-staged. Y2-only and host-provided extensions (Wi-Fi, Bluetooth, radio, TV-out,
+**Get More…** in Controls offers the catalog in three groups: **Games**,
+**Apps** and **Extensions**. **Games** is one combined list of RepriseOS
+homebrew games and click-wheel archive games (the iTunes Store games from the
+vPod repository) sorted by name, ending with **Install from File…**. Choosing
+an item installs it after its required extensions, or removes it when it is
+installed. Click-wheel and homebrew zips land under `Reprise/Games/<id>` or
+`Reprise/Apps/<id>`; click-wheel manifests are cleaned (no `Digest2`, DRM and
+Verify cleared) and `.sinf`/`.p7b` files are dropped, the same as the Y2 and
+macOS installer. **Install from File…** picks a local unencrypted zip or
+`.ipg` bundle (a RepriseOS homebrew package or a click-wheel bundle with no
+`.sinf` and DRM off); it is checked the way the RepriseOS installer accepts a
+package before anything is staged. Opening Get More fetches the catalogs
+fresh, so newly listed RepriseOS homebrew games appear; when the catalog
+cannot be reached the Games list still opens with a note and Install from
+File… as the working row. Store-play builds list RepriseOS homebrew games
+only (click-wheel games install from a file); plain store builds hide the
+online catalog and keep Install from File…. Y2-only and host-provided extensions (Wi-Fi, Bluetooth, radio, TV-out,
 YouTube Music, power off, RepriseOS update, ExtDiag, Get More, USB debug, iAP
 auth, battery percentage) are hidden on this host. Downloads and removals wait
 in the hidden `.vpod/pending` folder, because the guest owns the drive while it
 runs. They take effect at the next start. Choosing a system or mode restarts
 vPod. Holding Select opens the guest's context menus.
 
-**Install Game Zip…** is also a direct Controls item, matching the desktop
+**Install from File…** is also a direct Controls item, matching the desktop
 manual install: it opens the same local file picker for a zip or `.ipg` game
-bundle without loading the online catalog, so it works offline. In Store builds
-(`VPOD_STORE_BUILD=1`, packed `store.flavour` marker) the online **Get More…**
-entry is hidden while **Install Game Zip…** stays, as is **Update RepriseOS
-extensions…**, which stages every installed extension whose catalog copy is
+bundle without loading the online catalog, so it works offline. In plain Store
+builds (`VPOD_STORE_BUILD=1` without `VPOD_PLAY=1`, packed `store.flavour`
+marker) the online **Get More…** entry is hidden while **Install from File…**
+stays; store-play keeps the RepriseOS homebrew catalog. **Update RepriseOS
+extensions…** is direct-build only, staging every installed extension whose
+catalog copy is
 newer in one go and offers the restart. Catalog rows show **[Update
 available]** when the drive holds an older copy than the catalog — a
 different extension checksum or a game/app Manifest.plist `Version` that
@@ -112,9 +130,10 @@ from `Manifest.plist`/`iTunesMetaData`, plus a short description. Tapping a
 game stages `Reprise/Data/Extensions/play-launcher/request`, restores the
 guest to it through the bundled `play-launcher.rvx`, and restarts vPod.
 **Add More** opens the combined RepriseOS + click-wheel games list (install,
-update, or play an installed game), and **Install Game Zip…** installs a local
-zip/`.ipg` offline. Store builds keep the shelf and local zip install but hide
-online catalog downloads. The shelf does not yet return to the cards
+update, or play an installed game), and **Install from File…** installs a
+local zip/`.ipg` offline. Store-play builds keep the shelf and list RepriseOS
+homebrew games only; plain store builds keep the shelf and local file install
+and hide online catalog downloads. The shelf does not yet return to the cards
 automatically when a game exits; reopen Controls → vPod Play.
 
 **Update RepriseOS & Extensions…** (Direct build only) checks
@@ -170,9 +189,10 @@ content and fresh-start behaviour on the build computer).
 
 Known gaps: no AAC decoder is linked, so AAC tracks have no decoder. A
 setting changed in the guest shortly before vPod stops or restarts can be lost,
-because stopping only flushes what the guest has already written. The store
-build carries no Preferences seed and does not offer the online Get More
-catalog. Import Music Folder lowers file endings; a file copied into `Music` by
+because stopping only flushes what the guest has already written. The plain
+store build carries no Preferences seed and does not offer the online Get More
+catalog (store-play lists RepriseOS homebrew games only). Import Music Folder
+lowers file endings; a file copied into `Music` by
 hand as `.MP3` stays at 0:00 until its ending is lower case.
 
 On Android 11 and later the app asks once for all-files access to use
