@@ -522,6 +522,8 @@ static int engine_start(VpodEngine *e) {
     vpod_win_setenv("VPOD_CLASSIC_RAM_MB", e->accurate ? "64" : "96", 1);
     vpod_win_setenv("FRAMES_FIFO", "\\\\.\\pipe\\vpod-frames.fifo", 1);
     vpod_win_setenv("AUDIO_OUT", "-", 1);
+    /* Film sound clock: WASAPI shared 50 ms buffer + ring/device. */
+    vpod_win_setenv("VPOD_AV_LAG_MS", "80", 0);
     engine_battery(e);
 
     if (e->system == 0 && e->repriseos) seed_reprise_drive(e, e->drive, body);

@@ -227,7 +227,7 @@ struct s5l_spi {
     uint32_t addr_bytes;
 };
 
-static struct {
+static struct s5l_state {
     int enabled;
     int dram_fd;
     int iram_fd;
@@ -2035,6 +2035,14 @@ int s5l8702_audio_active(void) {
 __attribute__((weak)) void video_note_aac(const uint8_t *data, uint32_t len)
 {
     (void)data; (void)len;
+}
+__attribute__((weak)) void video_note_decoded(unsigned frames, const void *pcm)
+{
+    (void)frames; (void)pcm;
+}
+__attribute__((weak)) void video_note_audio_out(const void *pcm, unsigned frames, unsigned rate)
+{
+    (void)pcm; (void)frames; (void)rate;
 }
 __attribute__((weak)) void video_note_vpu(void) { }
 /* Hosts that do not link video.c have no host decoder helper: the guest's
@@ -4815,6 +4823,7 @@ static void dmac_drain_channel(int which, int ch, uint64_t now_us) {
                 }
                 src = tmp;
             }
+            video_note_audio_out(src, bytes / 4u, s5l.i2s_bytes_per_sec / 4u);
             if (src) i2s_out(src, bytes);
             if (sinc) c->src += bytes;
             uint32_t dur_us = dmac_audio_dur(which, ch, bytes);
@@ -8566,10 +8575,12 @@ static unsigned dsp_job(uint32_t posted) {
         } else if (!aac) {
             if (!dsp.warned++) fprintf(stderr, "dsp: a %u-byte job is not an MPEG or AAC frame (%02x %02x); no output\n",
                                        n, n ? dsp.in[0] : 0u, n > 1u ? dsp.in[1] : 0u);
+            video_note_decoded(0, NULL);
             return 0;
         } else {
             got = (unsigned)aac;
         }
+        video_note_decoded(got, dsp.pcm);
     } else {
         /* The decoder accepts a frame only when the next frame's header follows it,
          * and a job carries one frame, so its own header is repeated behind it. */
@@ -8760,6 +8771,7 @@ static int dev_write32(uint32_t a, uint32_t val, int orig_size) {
             fprintf(stderr, "capture: i2s %02x <= %08x\n", o, val);
         if (o / 4u < sizeof s5l.i2s_reg / 4u) s5l.i2s_reg[o / 4u] = val;
         if (o == 0x10u) {
+            video_note_audio_out(&val, (uint32_t)orig_size / 4u, s5l.i2s_bytes_per_sec / 4u);
             i2s_out(&val, (uint32_t)orig_size);
         } else if (o == 0x40u && val > 0) {
             /* I2SCLKDIV = MCLK / rate. It is only a fallback: the 32 kHz
@@ -9896,3 +9908,76 @@ const char *s5l8702_panic_site_check(uint32_t site_word, uint32_t slot_value) {
         return "the slot is not a DRAM address in the guest's range";
     return NULL;
 }
+
+/* ---------- Gaming Extras: machine state (docs/GAMING-EXTRAS.md) ----------
+ * A save state and a rewind snapshot both need the whole Classic machine:
+ * the register file s5l (VIC, timers, PMU/codec, clickwheel, LCD/DISP,
+ * DMAC/I2S, ATA, SPI/AES and the CP15 core registers), the guest decoder
+ * table dsp and its output rate. DRAM and IRAM are the caller's: it copies
+ * them page by page so the rewind ring can share unchanged pages. The bytes
+ * are only valid for the runner build that saved them (the caller puts the
+ * build stamp in its own header), because they are the structs as compiled. */
+size_t s5l8702_state_size(void) {
+    return sizeof(struct s5l_state) + sizeof(dsp) + sizeof(g_dsp_hz);
+}
+
+/* The host's own pointers and descriptors are never part of the state: the
+ * caller's live ones stay in place across a load. */
+int s5l8702_state_save(void *buf, size_t n) {
+    if (!buf || n < s5l8702_state_size()) return -1;
+    struct s5l_state c = s5l;
+    c.dram = NULL;
+    c.iram = NULL;
+    c.nor = NULL;
+    c.direct = NULL;
+    c.dram_fd = -1;
+    c.iram_fd = -1;
+    uint8_t *p = buf;
+    memcpy(p, &c, sizeof c);
+    p += sizeof c;
+    memcpy(p, &dsp, sizeof dsp);
+    p += sizeof dsp;
+    memcpy(p, &g_dsp_hz, sizeof g_dsp_hz);
+    return 0;
+}
+
+int s5l8702_state_load(const void *buf, size_t n) {
+    if (!buf || n < s5l8702_state_size()) return -1;
+    struct s5l_state c;
+    const uint8_t *p = buf;
+    memcpy(&c, p, sizeof c);
+    p += sizeof c;
+    if (c.dram_size != s5l.dram_size) return -1;
+    uint8_t *dram = s5l.dram, *iram = s5l.iram, *nor = s5l.nor, *direct = s5l.direct;
+    int dram_fd = s5l.dram_fd, iram_fd = s5l.iram_fd;
+    s5l = c;
+    s5l.dram = dram;
+    s5l.iram = iram;
+    s5l.nor = nor;
+    s5l.direct = direct;
+    s5l.dram_fd = dram_fd;
+    s5l.iram_fd = iram_fd;
+    /* An MMU section alias is a host mapping of this process; the guest's
+     * page table (restored with the rest of CP15/DRAM) recreates it on the
+     * first touch, so every alias starts as "through the bus". */
+    for (int i = 0; i < s5l.n_alias; i++) s5l.alias[i].native = 0;
+    memcpy(&dsp, p, sizeof dsp);
+    p += sizeof dsp;
+    memcpy(&g_dsp_hz, p, sizeof g_dsp_hz);
+    /* Guest code and page tables may now differ from the translated blocks. */
+    s5l.ram_gen++;
+    jit_flush();
+    /* Make the next frame poll present the restored picture instead of the
+     * one that was on the panel a moment ago. */
+    s5l.disp_dirty = 1;
+    s5l.fb_dirty = 1;
+    s5l.layer_hash_valid = 0;
+    s5l.last_compose_us = 0;
+    s5l.last_present_us = 0;
+    return 0;
+}
+
+uint8_t *s5l8702_dram_ptr(void) { return s5l.dram; }
+size_t s5l8702_dram_len(void) { return s5l.dram_size; }
+uint8_t *s5l8702_iram_ptr(void) { return s5l.iram; }
+size_t s5l8702_iram_len(void) { return S5L_IRAM_SIZE; }
