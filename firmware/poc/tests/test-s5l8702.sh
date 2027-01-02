@@ -25,7 +25,7 @@ case $(uname -s) in
     Linux) clockwrap="-DS5L8702_TEST_CLOCK_WRAP -Wl,--wrap=clock_settime -Wl,--wrap=time" ;;
 esac
 cc $arm_flags -D_FILE_OFFSET_BITS=64 -std=gnu99 -O2 -Wall -Wextra -Werror $san $clockwrap \
-    -DS5L8702_TEST_AAC -I"$runner" "$here/test-s5l8702.c" "$runner/s5l8702.c" "$runner/jobs.c" "$runner/privtrap.c" \
+    -DS5L8702_TEST_AAC -I"$runner" "$here/test-s5l8702.c" "$runner/s5l8702.c" "$runner/alac.c" "$runner/jobs.c" "$runner/privtrap.c" \
     "$runner/dev_dwc2.c" "$runner/usb_classic.c" "$runner/uartc.c" "$runner/dock.c" "$runner/cable.c" \
     "$runner/acc.c" -lm -o "$out"
 "$out"
