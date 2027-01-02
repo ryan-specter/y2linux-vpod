@@ -919,8 +919,12 @@ public class MainActivity extends Activity implements VpodView.EventListener {
             actions.add(this::pickRepriseFirmware);
         }
 
-        items.add("vPod Play — Games");
-        actions.add(this::showPlayHome);
+        // vPod Play is its own APK (the play flavour): the regular vPod app
+        // has no vPod Play menu item or mode; its games live under Get More.
+        if (VpodSystems.playShelfOffered(playFlavour)) {
+            items.add("vPod Play — Games");
+            actions.add(this::showPlayHome);
+        }
 
         items.add("Sync Phone Calendar");
         actions.add(this::syncPhoneCalendar);
@@ -1410,6 +1414,7 @@ public class MainActivity extends Activity implements VpodView.EventListener {
 
     /** vPod Play: the games-only shelf over the same guest and drive. */
     private void showPlayHome() {
+        if (!VpodSystems.playShelfOffered(playFlavour)) return;
         if (driveFolder == null) {
             Toast.makeText(this, "The vPod drive folder is not ready yet.", Toast.LENGTH_LONG).show();
             return;
@@ -1437,15 +1442,6 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         TextView add = playPill("Add More", true);
         add.setOnClickListener(v -> showPlayAddMore());
         header.addView(add);
-        if (!playFlavour) {
-            // A Play-flavour build is games only: no iPod GUI behind the shelf.
-            TextView close = playPill("Back to iPod", false);
-            LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            closeLp.leftMargin = dp(8);
-            close.setOnClickListener(v -> closePlayHome());
-            header.addView(close, closeLp);
-        }
         column.addView(header);
 
         TextView sub = new TextView(this);
@@ -1630,19 +1626,9 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     }
 
     /** vPod Play's Add More: ONE combined RepriseOS homebrew + click-wheel
-     * games list. Store Play lists RepriseOS homebrew games only; plain store
-     * builds keep online catalogs off and offer Install from File… only. */
+     * games list. Store-play lists RepriseOS homebrew games only. */
     private void showPlayAddMore() {
         if (driveFolder == null) return;
-        if (storeFlavour && !playFlavour) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Add More Games")
-                    .setMessage("Store builds install games from a local file. Online catalogs are off.")
-                    .setPositiveButton("Install from File…", (d, w) -> pickPlayLocalGameFile())
-                    .setNegativeButton("Close", null)
-                    .show();
-            return;
-        }
         Toast.makeText(this, "Loading the games catalog…", Toast.LENGTH_SHORT).show();
         final boolean homebrewOnly = storeFlavour && playFlavour;
         new Thread(() -> {

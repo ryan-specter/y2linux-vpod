@@ -59,5 +59,7 @@ public final class SystemsTest {
               "play marker asset means vPod Play");
         check(!VpodSystems.playFlavour(java.util.Arrays.asList("store.flavour")), "store marker is not Play");
         check(!VpodSystems.playFlavour(null), "null asset list is not Play");
+        check(!VpodSystems.playShelfOffered(false), "regular vPod offers no vPod Play menu item");
+        check(VpodSystems.playShelfOffered(true), "vPod Play APK keeps its Play shelf entry");
     }
 }

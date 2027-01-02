@@ -73,6 +73,13 @@ public final class VpodSystems {
         return bundledAssets != null && bundledAssets.contains(PLAY_FLAVOUR_MARKER);
     }
 
+    /** True when the Controls menu offers the vPod Play shelf. vPod Play is
+     * its own APK (the play flavour): the regular vPod app has no Play menu
+     * item or mode; its games live under Get More. */
+    public static boolean playShelfOffered(boolean play) {
+        return play;
+    }
+
     /** The guest a build starts on: Rockbox in a plain store build, RepriseOS
      * everywhere else (self-installed and vPod Play, store Play included). */
     public static String defaultFile(boolean store) {

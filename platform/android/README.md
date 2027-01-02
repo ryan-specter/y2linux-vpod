@@ -123,18 +123,21 @@ app reads `Calendars/*.ics` (see `docs/CALENDARS.md`). `test-ics.sh` and
 
 ## vPod Play and self-update
 
-**vPod Play** is available from Controls → **vPod Play — Games**. It is an
-overlay shelf over the same guest and drive: each game under `Reprise/Games`
-shows its artwork (`iTunesArtwork`), name, version, publisher and release date
-from `Manifest.plist`/`iTunesMetaData`, plus a short description. Tapping a
-game stages `Reprise/Data/Extensions/play-launcher/request`, restores the
-guest to it through the bundled `play-launcher.rvx`, and restarts vPod.
-**Add More** opens the combined RepriseOS + click-wheel games list (install,
-update, or play an installed game), and **Install from File…** installs a
-local zip/`.ipg` offline. Store-play builds keep the shelf and list RepriseOS
-homebrew games only; plain store builds keep the shelf and local file install
-and hide online catalog downloads. The shelf does not yet return to the cards
-automatically when a game exits; reopen Controls → vPod Play.
+vPod Play is its own app/variety (`VPOD_PLAY=1` build, the play flavour
+packed with `play.flavour`): only that build opens the games-only shelf at
+launch and has the **vPod Play — Games** entry in Controls. The regular vPod
+app has no vPod Play menu item or mode; its games live under **Get More**. The
+shelf is an overlay over the same guest and drive: each game under
+`Reprise/Games` shows its artwork (`iTunesArtwork`), name, version, publisher
+and release date from `Manifest.plist`/`iTunesMetaData`, plus a short
+description. Tapping a game stages
+`Reprise/Data/Extensions/play-launcher/request`, restores the guest to it
+through the bundled `play-launcher.rvx`, and restarts vPod. **Add More** opens
+the combined RepriseOS + click-wheel games list (install, update, or play an
+installed game), and **Install from File…** installs a local zip/`.ipg`
+offline. Store-play builds keep the shelf and list RepriseOS homebrew games
+only. The shelf does not yet return to the cards automatically when a game
+exits; reopen Controls → vPod Play.
 
 **Update RepriseOS & Extensions…** (Direct build only) checks
 `https://github.com/RepriseOS/repriseos/releases/latest`, downloads
@@ -152,8 +155,9 @@ handled too. Store builds keep online update off and use manual Developer zip
 imports.
 
 Build checks: `test-play.sh` covers shelf metadata and launch-request safety;
-`test-drive-setup.sh` covers the staged release marker; full `javac` and both
-ABI `build.sh` builds pass (Direct and Store). The shelf UI, the updater's
+`test-systems.sh` covers the Play shelf menu gating (regular vPod offers no
+vPod Play item); `test-drive-setup.sh` covers the staged release marker; full
+`javac` and both ABI `build.sh` builds pass (Direct and Store). The shelf UI, the updater's
 network/assembly path and the play-launcher boot flow were not run on a
 physical phone or emulator in this pass.
 
