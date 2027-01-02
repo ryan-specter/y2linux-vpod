@@ -108,11 +108,12 @@ fi
 
 n=0
 need=0
-# Credits and Report a Bug were merged into Iridium Credits + Help; the old
-# pair is retired when the seed carries the merged extension.
+# Credits and Report a Bug were merged into Iridium Credits + Help, which
+# Help / Credits (credits-help) then replaced; the older names are retired
+# when the seed carries the current extension.
 merge=0
-[ -f "$SEED/iridium-credits-help.rvx" ] && merge=1
-[ "$merge" = 1 ] && for b in credits.rvx report-bug.rvx; do
+[ -f "$SEED/credits-help.rvx" ] && merge=1
+[ "$merge" = 1 ] && for b in credits.rvx report-bug.rvx iridium-credits-help.rvx; do
     [ -e "$R/$b" ] && need=1
 done
 # Folder Sync 0.1.7 was in the set until 2026-12-27. YouTube Music does not
