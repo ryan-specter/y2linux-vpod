@@ -16,6 +16,7 @@ root=$(cd "$here/../.." && pwd)
 out="$here/.build"
 mode=${1:-sim}
 store=${VPOD_STORE_BUILD:-0}
+play=${VPOD_PLAY:-0}
 
 die() { echo "vpod-ios: $*" >&2; exit 1; }
 
@@ -49,6 +50,7 @@ stage_input() { name=$1; shift; src=$(need "$@") || exit 1; clone "$src" "$out/f
 
 variant=direct
 [ "$store" = 1 ] && variant=appstore
+swift_sdk=iphonesimulator
 case $mode in
 host)
     cc="${CC:-cc}"
@@ -70,6 +72,7 @@ device|altstore|jailbreak)
     cc="xcrun -sdk iphoneos clang -target $target"
     obj="$out/device"
     jit="-DVPOD_HOST_NO_JIT"
+    swift_sdk=iphoneos
     case $mode in
     altstore) [ "$store" = 1 ] || variant=altstore ;;
     jailbreak) [ "$store" = 1 ] || variant=jailbreak ;;
@@ -136,6 +139,10 @@ assemble_src=$(need firmware/poc/reprise-assemble.c)
     $cc -O2 -Wall -c "$here/vpod-inproc.c" -o "$obj/inproc.o"
     $cc -O2 -std=gnu99 -Wall -Wextra -Werror -DVPOD_IN_PROCESS \
         -c "$here/VpodIOS/VpodRunnerBridge.c" -o "$obj/bridge.o"
+    case $mode in
+    device|altstore|jailbreak)
+        $cc -O2 -Wall -Wextra -Werror -c "$here/shim_clear_cache.c" -o "$obj/shim.o" ;;
+    esac
 }
 
 # ---- firmware ----
@@ -182,7 +189,10 @@ if [ "$store" = 1 ]; then
     for f in rockbox.bin rockpod.bin podbox.bin; do
         [ -s "$stage/$f" ] || die "a store build needs $f: Rockbox and its forks boot by default"
     done
-    cp "$root/tools/store-copy.json" "$stage/store-copy.json"
+    store_flavour=vpod
+    [ "$play" = 1 ] && store_flavour=vpod-play
+    "$root/tools/vpod-store-copy" --flavour "$store_flavour" --out "$stage/store-copy.json" ||
+        die "a store build needs tools/vpod-store-copy"
 fi
 # Preinstalled RepriseOS homebrew games (docs/BUNDLING.md): every variant.
 # A store build stages Freedoom in place of Doom and no Apple-owned title.
@@ -190,6 +200,13 @@ if [ "$store" = 1 ]; then games_variant=store; else games_variant=direct; fi
 if [ -x "$root/tools/games-preinstall" ]; then
     rm -rf "$stage/games-reprise"
     "$root/tools/games-preinstall" --variant "$games_variant" --out "$stage/games-reprise" >/dev/null
+fi
+# vPod Play store flavour: the RepriseOS homebrew catalog is on (install and
+# update in-app) and lists Freedoom in place of Doom; click-wheel games come
+# only from a user file, so no click-wheel catalog is staged.
+if [ "$store" = 1 ] && [ "$play" = 1 ]; then
+    "$root/tools/games-preinstall" --variant store --catalog-json "$stage/games-homebrew.json" >/dev/null ||
+        die "a store-play build needs tools/games-preinstall"
 fi
 # vPod Play launcher and the game metadata used by the Play shelf. The
 # launcher is vPod's own open-source extension and is useful in both flavours;
@@ -216,6 +233,7 @@ fi
 # ---- app ----
 swift_flags=""
 [ "$store" = 1 ] && swift_flags="-DVPOD_STORE_BUILD"
+[ "$play" = 1 ] && swift_flags="$swift_flags -DVPOD_PLAY"
 if grep -Rqs reservedRegions "$sdk/System/Library/Frameworks/UIKit.framework/"; then
     swift_flags="$swift_flags -DVPOD_DUO_SDK"
 fi
@@ -223,15 +241,33 @@ app="$out/vPod.app"
 rm -rf "$app"
 mkdir -p "$app"
 # shellcheck disable=SC2086
-xcrun -sdk iphonesimulator swiftc -swift-version 5 -target "$target" -O \
+xcrun -sdk "$swift_sdk" swiftc -swift-version 5 -target "$target" -O \
     $swift_flags -import-objc-header "$here/VpodIOS/VpodRunnerBridge.h" \
     "$here"/VpodIOS/*.swift "$obj"/*.o -framework AudioToolbox -o "$app/vPod"
 clone "$stage" "$app/firmware"
 cp "$here/Info.plist" "$app/Info.plist"
+case $mode in
+device|altstore|jailbreak)
+    python3 - "$app/Info.plist" "$(xcrun --sdk iphoneos --show-sdk-version)" <<'PLIST'
+import plistlib, sys
+path, ver = sys.argv[1], sys.argv[2]
+with open(path, "rb") as f:
+    d = plistlib.load(f)
+d["CFBundleSupportedPlatforms"] = ["iPhoneOS"]
+d["DTPlatformName"] = "iphoneos"
+d["DTPlatformVersion"] = ver
+d["DTSDKName"] = "iphoneos" + ver
+with open(path, "wb") as f:
+    plistlib.dump(d, f)
+PLIST
+    ;;
+esac
 if [ "$store" = 1 ]; then
     # Store-safe naming (docs/BUNDLING.md): the guest option is RepriseOS and
     # the store copy never mentions iPod, osos or 2.0.5.
-    plutil -replace CFBundleDisplayName -string "vPod — Digital Audio Player" "$app/Info.plist"
+    display_name="vPod — Digital Audio Player"
+    [ "$play" = 1 ] && display_name="vPod Play — Digital Audio Player"
+    plutil -replace CFBundleDisplayName -string "$display_name" "$app/Info.plist"
     plutil -replace NSAppleMusicUsageDescription -string "vPod copies the songs you choose onto its drive." "$app/Info.plist"
     plutil -replace NSCalendarsUsageDescription -string "vPod reads your calendar to copy events to the Calendars app." "$app/Info.plist"
     plutil -replace NSCalendarsFullAccessUsageDescription -string "vPod reads your calendar to copy events to the Calendars app." "$app/Info.plist"
@@ -249,7 +285,9 @@ else
     codesign --force --sign - "$app"
 fi
 if [ -f "$root/tools/check-bundle.py" ]; then
-    python3 "$root/tools/check-bundle.py" --target ios --variant "$variant" --path "$app" ||
-        die "bundle does not match docs/BUNDLING.md ($variant)"
+    bundle_flavour=vpod
+    [ "$play" = 1 ] && bundle_flavour=vpod-play
+    python3 "$root/tools/check-bundle.py" --target ios --variant "$variant" --flavour "$bundle_flavour" --path "$app" ||
+        die "bundle does not match docs/BUNDLING.md ($variant/$bundle_flavour)"
 fi
 echo "vpod-ios: built $app (variant $variant)"

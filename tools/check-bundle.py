@@ -25,8 +25,12 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import gzip
+import io
 import json
 import os
+import plistlib
+import re
 import sys
 import tarfile
 import zipfile
@@ -54,8 +58,46 @@ def matches(rel: str, pattern: str) -> bool:
     return False
 
 
+def _tar_entries(blob: bytes) -> list[tuple[str, int]] | None:
+    """Tar members from raw bytes, walking the concatenated archives by hand so
+    that a zero end-of-archive block in one member does not hide the next
+    (Alpine apk = signature tar + control tar + data tar in one gzip stream).
+    None when the bytes hold no tar header at all."""
+    out: list[tuple[str, int]] = []
+    off, n, seen = 0, len(blob), False
+    while off + 512 <= n:
+        hdr = blob[off:off + 512]
+        if hdr == b"\0" * 512:
+            off += 512
+            continue
+        try:
+            ti = tarfile.TarInfo.frombuf(hdr, "utf-8", "surrogateescape")
+        except (tarfile.TarError, ValueError):
+            off += 512
+            continue
+        seen = True
+        if ti.isfile():
+            out.append((natural(ti.name), ti.size))
+        off += 512 + ((ti.size + 511) // 512) * 512
+    return out if seen else None
+
+
+def _alpine_tar(path: Path) -> list[tuple[str, int]] | None:
+    """An Alpine apk is concatenated gzip members (signature, control, data);
+    read every member as one stream so the control member's end marker does
+    not hide the data member."""
+    try:
+        with gzip.open(path, "rb") as gz:
+            blob = gz.read()
+    except (OSError, EOFError):
+        return None
+    return _tar_entries(blob)
+
+
 def collect(path: Path) -> list[tuple[str, int]]:
-    """Every (path, size) inside a directory, zip/apk, or tar archive."""
+    """Every (path, size) inside a directory, zip or tar archive. The format
+    is detected from content, not the file name: an Alpine apk ends in .apk
+    but is a gzip tar, while Android apks are zips."""
     if path.is_dir():
         out: list[tuple[str, int]] = []
         for root, _dirs, files in os.walk(path):
@@ -67,17 +109,22 @@ def collect(path: Path) -> list[tuple[str, int]]:
                     continue
                 out.append((natural(str(full.relative_to(path))), size))
         return out
-    name = path.name.lower()
-    if name.endswith((".zip", ".apk", ".aar")):
+    if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as zf:
             return [(natural(i.filename), i.file_size) for i in zf.infolist() if not i.is_dir()]
-    if name.endswith((".tar", ".tar.gz", ".tgz", ".tar.xz")):
-        with tarfile.open(path) as tf:
-            return [(natural(m.name), m.size) for m in tf.getmembers() if m.isfile()]
-    raise SystemExit(f"{path}: not a directory, zip/apk or tar archive")
+    entries = _alpine_tar(path)
+    if entries is None:
+        try:
+            entries = _tar_entries(path.read_bytes())
+        except OSError:
+            entries = None
+    if entries is None:
+        raise SystemExit(f"{path}: not a directory, zip or tar archive")
+    return entries
 
 
-def check(policy: dict, target: str, variant: str, entries: list[tuple[str, int]]) -> dict:
+def check(policy: dict, target: str, variant: str, entries: list[tuple[str, int]],
+          flavour: str = "vpod") -> dict:
     """Evaluate the policy against the collected entries."""
     targets = policy.get("targets", {})
     if target not in targets:
@@ -89,6 +136,8 @@ def check(policy: dict, target: str, variant: str, entries: list[tuple[str, int]
         print(f"unknown variant {variant!r} for {target}; policy has {', '.join(sorted(variants))}", file=sys.stderr)
         raise SystemExit(2)
     klass_name = variants[variant]
+    if flavour == "vpod-play" and klass_name == "store":
+        klass_name = "store-play"
     klass = policy["classes"][klass_name]
 
     requirements = list(klass.get("require", []))
@@ -119,13 +168,19 @@ def check(policy: dict, target: str, variant: str, entries: list[tuple[str, int]
                              "why": rule.get("why", "not allowed in this variant"),
                              "found": hits[:8], "count": len(hits)})
 
-    if klass_name == "store":
-        failures += check_store_copy(policy, entries)
+    warnings: list[dict] = []
+    if klass_name in ("store", "store-play"):
+        strict = target in policy.get("store_copy", {}).get("strict_targets", [])
+        copy_failures, copy_warnings = check_store_copy(
+            policy, entries, strict,
+            klass.get("default_guest") if klass_name == "store-play" else None)
+        failures += copy_failures
+        warnings += copy_warnings
 
     return {"schema": 1, "target": target, "variant": variant, "class": klass_name,
-            "default_guest": klass.get("default_guest", ""),
+            "flavour": flavour, "default_guest": klass.get("default_guest", ""),
             "ok": not failures, "passed": passed, "failures": failures,
-            "files": len(entries)}
+            "warnings": warnings, "files": len(entries)}
 
 
 # Store variants ship a store-copy.json built from tools/store-copy.json: the
@@ -134,14 +189,19 @@ def check(policy: dict, target: str, variant: str, entries: list[tuple[str, int]
 COPY_KEYS = ("description", "default_guest")
 
 
-def check_store_copy(policy: dict, entries: list[tuple[str, int]]) -> list[dict]:
-    """Store copy must carry the mandated description, boot Rockbox and stay
-    free of the iPod / osos / 2.0.5 names in app metadata."""
+def check_store_copy(policy: dict, entries: list[tuple[str, int]],
+                     strict: bool = True, want_guest: str | None = None) -> tuple[list[dict], list[dict]]:
+    """Store copy must carry the mandated description, boot the class's default
+    guest and stay free of iPod / Apple / osos / 2.0.5 in app metadata. A vPod
+    store variant boots Rockbox; a vPod Play store variant boots RepriseOS.
+    App Store targets are strict (a hit fails the build); a Play Store variant
+    may name them, so a hit is a warning there and the in-app copy stays clean."""
     copy = policy.get("store_copy", {})
     want_desc = copy.get("description", "")
-    want_guest = copy.get("default_guest", "Rockbox")
+    want_guest = want_guest or copy.get("default_guest", "Rockbox")
     terms = [str(t).lower() for t in copy.get("forbid_terms", [])]
     failures: list[dict] = []
+    warnings: list[dict] = []
 
     data = None
     for rel, size in entries:
@@ -159,25 +219,58 @@ def check_store_copy(policy: dict, entries: list[tuple[str, int]]) -> list[dict]
         if copy_json.get("default_guest") != want_guest:
             failures.append({"id": "store-copy-default-guest", "what": "default guest",
                              "expected": want_guest, "found": copy_json.get("default_guest", "(missing)")})
+        play = copy_json.get("play")
+        if want_guest == "RepriseOS" and isinstance(play, dict) and play.get("default_guest") != want_guest:
+            failures.append({"id": "store-copy-play-default-guest", "what": "vPod Play default guest",
+                             "expected": want_guest, "found": play.get("default_guest", "(missing)")})
 
     blobs = []
     if data:
-        blobs.append(("store-copy.json", data))
+        blobs.append(("store-copy.json", _plist_text(data)))
     for rel, _size in entries:
         base = rel.rsplit("/", 1)[-1]
         if base in ("Info.plist", "AndroidManifest.xml", "strings.xml") or base.endswith(".xcconfig"):
             text = _read_small(rel, 0)
             if text:
-                blobs.append((rel, text))
+                blobs.append((rel, _plist_text(text)))
     for rel, text in blobs:
         low = text.lower()
         for term in terms:
             if term in low:
-                failures.append({"id": "store-copy-term", "forbidden": True,
-                                 "why": f"a store build must not show '{term}' to the user",
-                                 "found": [rel], "count": 1})
+                item = {"id": "store-copy-term", "forbidden": True,
+                        "why": f"a store build must not show '{term}' to the user",
+                        "found": [rel], "count": 1}
+                (failures if strict else warnings).append(item)
                 break
-    return failures
+    return failures, warnings
+
+
+def _plist_text(text: str) -> str:
+    """User-visible values only: for a plist (XML or binary) the string values,
+    never the Apple DOCTYPE/DTD boilerplate or com.apple.* identifiers; for XML
+    manifests the element text and attribute values without namespace URLs."""
+    try:
+        obj = plistlib.loads(text.encode("utf-8"))
+    except Exception:
+        obj = None
+    if isinstance(obj, dict):
+        out: list[str] = []
+        def walk(o: object) -> None:
+            if isinstance(o, str):
+                out.append(o)
+            elif isinstance(o, dict):
+                for k, v in o.items():
+                    if not str(k).startswith("com.apple."):
+                        walk(v)
+            elif isinstance(o, (list, tuple)):
+                for v in o:
+                    walk(v)
+        walk(obj)
+        return "\n".join(out)
+    # Not a plist: strip DOCTYPE/namespace boilerplate, keep text and attributes.
+    text = re.sub(r"<!DOCTYPE[^>]*>", " ", text)
+    text = re.sub(r"xmlns(?::\w+)?=\"[^\"]*\"", " ", text)
+    return text
 
 
 # Files are read from the artifact itself: store-copy.json and Info.plist are
@@ -192,18 +285,29 @@ def _read_small(rel: str, size: int) -> str | None:
     try:
         if path.is_dir():
             return (path / rel).read_text(encoding="utf-8", errors="replace")
-        if path.name.lower().endswith((".zip", ".apk", ".aar")):
+        if zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as zf:
                 for info in zf.infolist():
                     if natural(info.filename) == rel:
                         return zf.read(info).decode("utf-8", errors="replace")
             return None
-        with tarfile.open(path) as tf:
-            for m in tf.getmembers():
-                if m.isfile() and natural(m.name) == rel:
-                    f = tf.extractfile(m)
-                    return f.read().decode("utf-8", errors="replace") if f else None
-    except (OSError, KeyError, zipfile.BadZipFile, tarfile.TarError):
+        blob = None
+        with gzip.open(path, "rb") as gz:
+            blob = gz.read()
+        if blob is not None:
+            off, n = 0, len(blob)
+            while off + 512 <= n:
+                hdr = blob[off:off + 512]
+                try:
+                    ti = tarfile.TarInfo.frombuf(hdr, "utf-8", "surrogateescape")
+                except (tarfile.TarError, ValueError):
+                    off += 512
+                    continue
+                start = off + 512
+                if ti.isfile() and natural(ti.name) == rel:
+                    return blob[start:start + ti.size].decode("utf-8", errors="replace")
+                off = start + ((ti.size + 511) // 512) * 512
+    except (OSError, KeyError, EOFError, zipfile.BadZipFile, tarfile.TarError):
         return None
     return None
 
@@ -224,6 +328,8 @@ def report(result: dict) -> None:
         else:
             print(f"  FAIL  {head}: {f['id']} — {f['what']}: expected {f['expected']!r}, "
                   f"found {f['found']!r}")
+    for w in result.get("warnings", []):
+        print(f"  WARN  {head}: {w['id']} — {', '.join(w['found'])} ({w['why']})")
     print(f"{'PASS' if result['ok'] else 'FAIL'} {head}: "
           f"{len(result['passed'])} requirements met, {len(result['failures'])} failed, "
           f"{result['files']} files")
@@ -233,6 +339,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--target", required=True)
     parser.add_argument("--variant", default="direct")
+    parser.add_argument("--flavour", default="vpod", choices=["vpod", "vpod-play"])
     parser.add_argument("--path", required=True, type=Path)
     parser.add_argument("--policy", type=Path, default=HERE / "bundle-policy.json")
     parser.add_argument("--json", action="store_true")
@@ -243,7 +350,7 @@ def main(argv: list[str]) -> int:
         raise SystemExit(f"{args.path}: no such artifact")
     global _ARTIFACT
     _ARTIFACT = args.path
-    result = check(policy, args.target, args.variant, collect(args.path))
+    result = check(policy, args.target, args.variant, collect(args.path), args.flavour)
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:

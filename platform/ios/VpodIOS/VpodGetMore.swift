@@ -58,6 +58,15 @@ struct GetMoreError: LocalizedError {
 }
 
 enum GetMoreCatalog {
+    /// Store builds present the Doom package as Freedoom (docs/BUNDLING.md).
+    static func storeDisplayName(_ name: String) -> String {
+        #if VPOD_STORE_BUILD
+        return name.caseInsensitiveCompare("Doom") == .orderedSame ? "Freedoom" : name
+        #else
+        return name
+        #endif
+    }
+
     static let allKinds: [(String, String)] = [
         ("game", "Games"), ("app", "Apps"), ("extension", "Extensions"),
     ]
@@ -174,7 +183,7 @@ enum GetMoreCatalog {
                 guard let pkg = e["package"] as? [String: Any],
                       let url = pkg["url"] as? String, url.hasPrefix("https://") else { continue }
                 let sha = ((pkg["sha256"] as? String) ?? "").lowercased()
-                items.append(GetMoreItem(kind: kind, id: id, name: (e["name"] as? String) ?? id,
+                items.append(GetMoreItem(kind: kind, id: id, name: storeDisplayName((e["name"] as? String) ?? id),
                                          version: (e["version"] as? String) ?? "1.0",
                                          author: "Community", summary: (e["description"] as? String) ?? "",
                                          bytes: (pkg["size"] as? NSNumber)?.intValue ?? 0,
@@ -930,7 +939,7 @@ final class GetMoreListController: UITableViewController {
         if kind != nil {
             if indexPath.row < rows.count {
                 let it = rows[indexPath.row]
-                content.text = it.name
+                content.text = GetMoreCatalog.storeDisplayName(it.name)
                 var detail = it.version
                 if it.state == "installed" { detail += "  ·  Installed" }
                 else if it.state == "update" { detail += "  ·  Update available" }

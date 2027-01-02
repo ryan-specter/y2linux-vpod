@@ -307,6 +307,8 @@ int vpod_ios_start(const vpod_ios_config_t *cfg) {
     setenv("RUNNER_TMP", tmp_norm, 1);
     setenv("FRAMES_FIFO", g_fifo_path, 1);
     setenv("AUDIO_OUT", "-", 1);
+    /* Film sound clock: VpodAudio ring primes at 80 ms + AVAudioEngine output. */
+    setenv("VPOD_AV_LAG_MS", "90", 0);
     setenv("HIBERNATE_ON_EOF", "1", 1);     /* closing the key pipe saves the disk and ends the run */
     setenv("PODIUM_GUID", HOST_GUID, 1);
     setenv("PODIUM_FM_SYSFS", "/nonexistent", 1);

@@ -27,6 +27,15 @@ struct VpodPlayGame {
 }
 
 enum VpodPlayStore {
+    /// Store builds present the Doom package as Freedoom (docs/BUNDLING.md).
+    static func storeDisplayName(_ name: String) -> String {
+        #if VPOD_STORE_BUILD
+        return name.caseInsensitiveCompare("Doom") == .orderedSame ? "Freedoom" : name
+        #else
+        return name
+        #endif
+    }
+
     private static let atomKeys: [(String, [String])] = [
         ("name", ["\u{00A9}nam", "desc"]),
         ("artist", ["aART", "\u{00A9}ART"]),
@@ -207,7 +216,7 @@ enum VpodPlayStore {
                 ?? firstString(pairs, ["Description", "Summary", "Subtitle"])
             if summary.isEmpty { summary = (info?["description"] as? String) ?? "" }
             let media = images(in: dir)
-            let displayName = name == folder && version.isEmpty ? folder : name
+            let displayName = VpodPlayStore.storeDisplayName(name == folder && version.isEmpty ? folder : name)
             out.append(VpodPlayGame(id: folder, name: displayName.isEmpty ? folder : displayName,
                                     version: version, developer: developer, released: released,
                                     summary: summary, icon: media.icon, splash: media.splash))
@@ -268,6 +277,17 @@ final class VpodPlayController: UITableViewController, UIDocumentPickerDelegate 
         #endif
     }
 
+    /// App Store vPod Play: RepriseOS is the hidden default guest, the
+    /// RepriseOS homebrew catalog is on (install/update in-app), and
+    /// click-wheel games come only from a user file.
+    private var storePlayBuild: Bool {
+        #if VPOD_PLAY && VPOD_STORE_BUILD
+        return true
+        #else
+        return false
+        #endif
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "vPod Play"
@@ -290,13 +310,14 @@ final class VpodPlayController: UITableViewController, UIDocumentPickerDelegate 
     @objc private func close() { dismiss(animated: true) }
 
     @objc private func addTapped() {
-        if storeBuild { pickLocalGame() } else { openCatalog() }
+        if storePlayBuild { openCatalog() } else if storeBuild { pickLocalGame() } else { openCatalog() }
     }
 
     override func numberOfSections(in tableView: UITableView) -> Int { 2 }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         if section == 0 { return max(games.count, 1) }
+        if storePlayBuild { return 2 }
         return storeBuild ? 1 : 2
     }
 
@@ -306,6 +327,9 @@ final class VpodPlayController: UITableViewController, UIDocumentPickerDelegate 
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         if section == 0 && games.isEmpty {
+            if storePlayBuild {
+                return "Install an unencrypted game zip or .ipg file, or add a RepriseOS homebrew game below."
+            }
             return storeBuild
                 ? "Install an unencrypted game zip or .ipg file to start."
                 : "Add a game below, or import a local zip or .ipg file."
@@ -327,7 +351,7 @@ final class VpodPlayController: UITableViewController, UIDocumentPickerDelegate 
                 return cell
             }
             let game = games[indexPath.row]
-            content.text = game.name
+            content.text = VpodPlayStore.storeDisplayName(game.name)
             content.secondaryText = game.subtitle + (game.summary.isEmpty ? "" : "\n" + game.summary)
             content.secondaryTextProperties.numberOfLines = 3
             if let icon = game.icon {
@@ -346,6 +370,10 @@ final class VpodPlayController: UITableViewController, UIDocumentPickerDelegate 
                 content.text = "Install Game from File…"
                 content.secondaryText = "An unencrypted zip or .ipg game bundle"
                 content.image = UIImage(systemName: "folder.badge.plus")
+            } else if storePlayBuild {
+                content.text = "Homebrew Games…"
+                content.secondaryText = "RepriseOS homebrew catalog — install and update in-app"
+                content.image = UIImage(systemName: "square.grid.2x2")
             } else {
                 content.text = "Add More Games…"
                 content.secondaryText = "RepriseOS homebrew and click-wheel games in one catalog"
@@ -493,6 +521,14 @@ final class VpodPlayCatalogController: UITableViewController, UIDocumentPickerDe
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    private var storePlayBuild: Bool {
+        #if VPOD_PLAY && VPOD_STORE_BUILD
+        return true
+        #else
+        return false
+        #endif
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Add Games"
@@ -501,8 +537,10 @@ final class VpodPlayCatalogController: UITableViewController, UIDocumentPickerDe
             let loaded = GetMoreCatalog.load(drive: self?.session.drive ?? URL(fileURLWithPath: "/"))
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.items = loaded
-                    .filter { $0.kind == "clickwheel" || $0.kind == "game" }
+                let allowed = self.storePlayBuild
+                    ? loaded.filter { $0.kind == "game" && $0.requires.contains("homebrew") }
+                    : loaded.filter { $0.kind == "clickwheel" || $0.kind == "game" }
+                self.items = allowed
                     .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
                 self.loading = false
                 self.tableView.reloadData()
@@ -518,7 +556,7 @@ final class VpodPlayCatalogController: UITableViewController, UIDocumentPickerDe
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 0 ? "Click-wheel and RepriseOS Games" : nil
+        section == 0 ? (storePlayBuild ? "RepriseOS Homebrew Games" : "Click-wheel and RepriseOS Games") : nil
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -534,7 +572,7 @@ final class VpodPlayCatalogController: UITableViewController, UIDocumentPickerDe
                 cell.selectionStyle = .none
             } else {
                 let it = items[indexPath.row]
-                content.text = it.name
+                content.text = VpodPlayStore.storeDisplayName(it.name)
                 var lines = [it.version.isEmpty ? "" : it.version, it.author].filter { !$0.isEmpty }.joined(separator: " · ")
                 if it.state == "installed" { lines += (lines.isEmpty ? "" : "\n") + "Installed" }
                 else if it.state == "update" { lines += (lines.isEmpty ? "" : "\n") + "Update available" }
@@ -563,7 +601,7 @@ final class VpodPlayCatalogController: UITableViewController, UIDocumentPickerDe
         guard !loading, !items.isEmpty else { return }
         let item = items[indexPath.row]
         if item.state == "installed" { launch(gameId: item.id); return }
-        let a = UIAlertController(title: "Install \(item.name)?",
+        let a = UIAlertController(title: "Install \(VpodPlayStore.storeDisplayName(item.name))?",
                                   message: "vPod will download, verify and install it, then launch the game through RepriseOS. Your music and settings are kept.",
                                   preferredStyle: .alert)
         a.addAction(UIAlertAction(title: "Install & Play", style: .default) { [weak self] _ in self?.install(item) })
@@ -583,7 +621,7 @@ final class VpodPlayCatalogController: UITableViewController, UIDocumentPickerDe
                 } catch { failure = error.localizedDescription }
                 DispatchQueue.main.async {
                     if let failure {
-                        self.alert("Could not install \(item.name)", failure)
+                        self.alert("Could not install \(VpodPlayStore.storeDisplayName(item.name))", failure)
                         self.tableView.reloadData()
                     } else {
                         self.onLaunch()
@@ -594,7 +632,7 @@ final class VpodPlayCatalogController: UITableViewController, UIDocumentPickerDe
         if session.running {
             session.stopForInstall { ok in
                 DispatchQueue.main.async {
-                    if ok { run() } else { self.alert("Could not install \(item.name)", "The guest is still stopping. Try again in a moment.") }
+                    if ok { run() } else { self.alert("Could not install \(VpodPlayStore.storeDisplayName(item.name))", "The guest is still stopping. Try again in a moment.") }
                 }
             }
         } else { run() }
