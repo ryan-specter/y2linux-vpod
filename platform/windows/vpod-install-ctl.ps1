@@ -75,12 +75,109 @@ function Read-Json([string]$url) {
     if (-not $t) { return $null }
     try { return ($t | ConvertFrom-Json) } catch { return $null }
 }
-function Download-File([string]$url, [string]$dst) {
-    if ($url -like 'file://*') { Copy-Item -Force -Path ($url.Substring(7)) -Destination $dst; return $true }
-    if ($url -notlike 'http*') { if (Test-Path $url) { Copy-Item -Force -Path $url -Destination $dst; return $true }; return $false }
+function Write-ProgressRecord([int]$percent, [string]$phase, [long]$done = -1, [long]$total = -1, [int]$eta = -1) {
+    $path = $env:VPOD_PROGRESS_FILE
+    if (-not $path) { return }
     try {
-        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $dst -TimeoutSec 120
-        return $true
+        $p = [Math]::Max(0, [Math]::Min(100, $percent))
+        $tmp = $path + '.tmp'
+        [System.IO.File]::WriteAllText($tmp, "$p`t$phase`t$done`t$total`t$eta`n", (New-Object System.Text.UTF8Encoding($false)))
+        if (Test-Path $path) { Remove-Item -Force -Path $path -ErrorAction SilentlyContinue }
+        Move-Item -Force -Path $tmp -Destination $path
+    } catch {}
+}
+
+function Get-StoreDisplayName([string]$name) {
+    if ($StoreMode -and $name -and $name.Trim().ToLower() -eq 'doom') { return 'Freedoom' }
+    return $name
+}
+
+function Unwrap-NestedZipIfNeeded([string]$path, [string]$workDir) {
+    try {
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($path)
+        try {
+            $hasManifest = $false
+            $nested = New-Object System.Collections.Generic.List[object]
+            foreach ($e in $zip.Entries) {
+                $rel = $e.FullName.Replace('\', '/')
+                if ($rel.EndsWith('/')) { continue }
+                $parts = $rel.Split('/')
+                if ($parts -contains '__MACOSX') { continue }
+                if (-not (Test-SafeMember $rel)) { continue }
+                $base = $parts[$parts.Length - 1].ToLower()
+                if ($base -eq 'manifest.plist') { $hasManifest = $true; break }
+                if ($base.EndsWith('.zip') -and $e.Length -le (128MB)) { [void]$nested.Add($e) }
+            }
+            if (-not $hasManifest -and $nested.Count -eq 1) {
+                if (-not (Test-Path $workDir)) { New-Item -ItemType Directory -Path $workDir -Force | Out-Null }
+                $inner = Join-Path $workDir '.nested.zip'
+                $src = $nested[0].Open()
+                $dst = [System.IO.File]::Create($inner)
+                try {
+                    $buf = New-Object byte[] 65536
+                    [long]$copied = 0
+                    while (($n = $src.Read($buf, 0, $buf.Length)) -gt 0) {
+                        $copied += $n
+                        if ($copied -gt (128MB)) { throw 'Nested game zip is larger than 128 MB.' }
+                        $dst.Write($buf, 0, $n)
+                    }
+                } finally { $dst.Dispose(); $src.Dispose() }
+                return $inner
+            }
+        } finally { $zip.Dispose() }
+    } catch {}
+    return $path
+}
+
+function Download-File([string]$url, [string]$dst) {
+    if ($url -like 'file://*') { Copy-Item -Force -Path ($url.Substring(7)) -Destination $dst; Write-ProgressRecord 55 'VERIFYING'; return $true }
+    if ($url -notlike 'http*') { if (Test-Path $url) { Copy-Item -Force -Path $url -Destination $dst; Write-ProgressRecord 55 'VERIFYING'; return $true }; return $false }
+    try {
+        $req = [System.Net.HttpWebRequest]::Create($url)
+        $req.Timeout = 120000
+        $req.ReadWriteTimeout = 120000
+        $req.UserAgent = 'vPod-Windows/1.0'
+        $resp = $req.GetResponse()
+        try {
+            $total = [long]$resp.ContentLength
+            if ($total -le 0) { $total = -1 }
+            Write-ProgressRecord 5 'DOWNLOADING' 0 $total -1
+            $in = $resp.GetResponseStream()
+            $out = [System.IO.File]::Create($dst)
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $samples = New-Object System.Collections.Generic.List[object]
+            [void]$samples.Add(@(0.0, [long]0))
+            try {
+                $buf = New-Object byte[] 262144
+                [long]$done = 0
+                $lastEmit = -1.0
+                while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                    $out.Write($buf, 0, $n)
+                    $done += $n
+                    $now = $sw.Elapsed.TotalSeconds
+                    if ($now - $lastEmit -ge 0.1 -or ($total -gt 0 -and $done -eq $total)) {
+                        $lastEmit = $now
+                        [void]$samples.Add(@($now, $done))
+                        $cutoff = $now - 3.0
+                        while ($samples.Count -gt 2 -and $samples[1][0] -lt $cutoff) { $samples.RemoveAt(0) }
+                        $eta = -1
+                        if ($total -gt 0 -and $samples.Count -ge 2) {
+                            $dt = [Math]::Max($now - $samples[0][0], 0.000001)
+                            $rate = ($done - $samples[0][1]) / $dt
+                            if ($rate -gt 0) { $eta = [int][Math]::Max(0, ($total - $done) / $rate) }
+                        }
+                        if ($total -gt 0) {
+                            $pct = [Math]::Min(55, 5 + [int](50 * $done / $total))
+                            Write-ProgressRecord $pct 'DOWNLOADING' $done $total $eta
+                        } else {
+                            Write-ProgressRecord 10 'DOWNLOADING' $done -1 -1
+                        }
+                    }
+                }
+            } finally { $out.Dispose(); $in.Dispose() }
+            Write-ProgressRecord 55 'VERIFYING'
+            return $true
+        } finally { $resp.Dispose() }
     } catch { return $false }
 }
 function Join-Url([string]$base, [string]$url) {
@@ -288,7 +385,7 @@ function Cmd-List([string]$kind) {
     $want = $kind.ToLower()
     foreach ($it in @(Load-Catalog $false)) {
         if ($want -and $want -ne 'all' -and $it.kind -ne $want) { continue }
-        $name = ([string]$it.name).Replace("`t", ' ')
+        $name = (Get-StoreDisplayName ([string]$it.name)).Replace("`t", ' ')
         $ver = ([string]$it.version).Replace("`t", ' ')
         Write-Out ("{0}`t{1}`t{2}`t{3}`t{4}`t{5}" -f $it.kind, $it.id, $name, $ver, $it.bytes, (Get-State $it $staged $details))
     }
@@ -333,7 +430,7 @@ function Cmd-Stage([string]$kind, [string]$id, [string[]]$seen) {
     }
     $meta = @{ id = $match.id; kind = $match.kind; action = 'install'; payload = $dst; name = [string]$match.name }
     ($meta | ConvertTo-Json) | Set-Content -Path (Join-Path $StageDir ($match.id + '.json')) -Encoding UTF8
-    if ($seen.Count -eq 0) { Write-Out 'ok' }
+    if ($seen.Count -eq 0) { Write-ProgressRecord 75 'STAGED'; Write-Out 'ok' }
 }
 
 function Cmd-Remove([string]$kind, [string]$id) {
@@ -433,122 +530,128 @@ function Inspect-GameFile([string]$path) {
     $seen = @{}
     $count = 0
     $expanded = [long]0
-    try { $entries = Get-ZipEntries $path } catch { throw 'That file is not a zip or .ipg game bundle.' }
-    foreach ($e in $entries) {
-        $raw = $e.FullName.Replace('\', '/')
-        if ($raw.EndsWith('/')) { $raw = $raw.TrimEnd('/') }
-        if (-not $raw) { continue }
-        $count++
-        if ($count -gt 4096) { throw 'That file has too many files inside it.' }
-        if (-not (Test-SafeMember $raw)) { throw 'That file has an unsafe path inside it.' }
-        $expanded += $e.Length
-        if ($expanded -gt (256MB)) { throw 'That file unpacks to more than 256 MB.' }
-        $low = $raw.ToLower()
-        if ($seen.ContainsKey($low)) { throw 'That file holds two files with the same name.' }
-        $seen[$low] = $true
-        $base = $low
-        if ($base.Contains('/')) { $base = $base.Substring($base.LastIndexOf('/') + 1) }
-        if ($base.EndsWith('.sinf') -or $base -eq 'manifest.plist.p7b') { throw $EncryptedMsg }
-        if (-not $raw.EndsWith('/')) { $files[$raw] = $e.Length }
-    }
-    # RepriseOS homebrew package shape.
-    $roots = @{}
-    $packageShape = $true
-    foreach ($f in $files.Keys) {
-        $parts = $f -split '/'
-        if ($parts.Length -lt 3 -or $parts[0] -ne 'Reprise' -or ($parts[1] -ne 'Games' -and $parts[1] -ne 'Apps')) {
-            $packageShape = $false; break
+    $unwrapDir = Join-Path ([System.IO.Path]::GetTempPath()) ('vpod-unwrap-' + [Guid]::NewGuid().ToString('N'))
+    $actualPath = Unwrap-NestedZipIfNeeded $path $unwrapDir
+    try {
+        try { $entries = Get-ZipEntries $actualPath } catch { throw 'That file is not a zip or .ipg game bundle.' }
+        foreach ($e in $entries) {
+            $raw = $e.FullName.Replace('\', '/')
+            if ($raw.EndsWith('/')) { $raw = $raw.TrimEnd('/') }
+            if (-not $raw) { continue }
+            $count++
+            if ($count -gt 4096) { throw 'That file has too many files inside it.' }
+            if (-not (Test-SafeMember $raw)) { throw 'That file has an unsafe path inside it.' }
+            $expanded += $e.Length
+            if ($expanded -gt (256MB)) { throw 'That file unpacks to more than 256 MB.' }
+            $low = $raw.ToLower()
+            if ($seen.ContainsKey($low)) { throw 'That file holds two files with the same name.' }
+            $seen[$low] = $true
+            $base = $low
+            if ($base.Contains('/')) { $base = $base.Substring($base.LastIndexOf('/') + 1) }
+            if ($base.EndsWith('.sinf') -or $base -eq 'manifest.plist.p7b') { throw $EncryptedMsg }
+            if (-not $raw.EndsWith('/')) { $files[$raw] = $e.Length }
         }
-        $roots[$parts[1] + '/' + $parts[2]] = $true
-    }
-    if ($packageShape -and $roots.Count -eq 1) {
-        $root = @($roots.Keys)[0]
-        $slash = $root.IndexOf('/')
-        $group = $root.Substring(0, $slash)
-        $id = $root.Substring($slash + 1)
-        if ($id -notmatch '^[a-z0-9][a-z0-9_-]{0,31}$') { throw "That package's name is not a valid game id." }
-        $manifestRel = "Reprise/$group/$id/Manifest.plist"
-        if (-not $files.ContainsKey($manifestRel)) { throw 'That package has no Manifest.plist.' }
-        $dict = Read-PlistDict (Read-ZipText $path $manifestRel)
-        if ((Get-DictNode $dict 'DRM') -and (Get-DictNode $dict 'DRM').Name -eq 'true') { throw $EncryptedMsg }
-        $guid = Get-DictString $dict 'GUID'
-        $version = Get-DictString $dict 'Version'
-        $listed = Get-DictNode $dict 'Files'
-        if ($guid -ne $id -or -not $version -or -not $listed -or $listed.Name -ne 'array') {
-            throw 'That package does not match its Manifest.plist.'
-        }
-        $prefix = "Reprise/$group/$id/"
-        $actual = @{}
+        # RepriseOS homebrew package shape.
+        $roots = @{}
+        $packageShape = $true
         foreach ($f in $files.Keys) {
-            if ($f -eq $manifestRel) { continue }
-            $actual[$f.Substring($prefix.Length).ToLower()] = $files[$f]
+            $parts = $f -split '/'
+            if ($parts.Length -lt 3 -or $parts[0] -ne 'Reprise' -or ($parts[1] -ne 'Games' -and $parts[1] -ne 'Apps')) {
+                $packageShape = $false; break
+            }
+            $roots[$parts[1] + '/' + $parts[2]] = $true
         }
-        $want = @{}
-        foreach ($fe in @($listed.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })) {
-            if ($fe.Name -ne 'dict') { throw 'That package does not match its Manifest.plist.' }
-            $p = Get-DictString $fe 'Path'
-            $sz = Get-DictString $fe 'Size'
-            if (-not $p -or -not (Test-SafeMember $p)) { throw 'That package does not match its Manifest.plist.' }
-            $n = 0
-            [void][long]::TryParse($sz, [ref]$n)
-            $want[$p.ToLower()] = $n
-        }
-        if ($actual.Count -ne $want.Count) { throw 'That package does not match its Manifest.plist.' }
-        foreach ($k in $want.Keys) {
-            if (-not $actual.ContainsKey($k) -or [long]$actual[$k] -ne [long]$want[$k]) {
+        if ($packageShape -and $roots.Count -eq 1) {
+            $root = @($roots.Keys)[0]
+            $slash = $root.IndexOf('/')
+            $group = $root.Substring(0, $slash)
+            $id = $root.Substring($slash + 1)
+            if ($id -notmatch '^[a-z0-9][a-z0-9_-]{0,31}$') { throw "That package's name is not a valid game id." }
+            $manifestRel = "Reprise/$group/$id/Manifest.plist"
+            if (-not $files.ContainsKey($manifestRel)) { throw 'That package has no Manifest.plist.' }
+            $dict = Read-PlistDict (Read-ZipText $actualPath $manifestRel)
+            if ((Get-DictNode $dict 'DRM') -and (Get-DictNode $dict 'DRM').Name -eq 'true') { throw $EncryptedMsg }
+            $guid = Get-DictString $dict 'GUID'
+            $version = Get-DictString $dict 'Version'
+            $listed = Get-DictNode $dict 'Files'
+            if ($guid -ne $id -or -not $version -or -not $listed -or $listed.Name -ne 'array') {
                 throw 'That package does not match its Manifest.plist.'
             }
+            $prefix = "Reprise/$group/$id/"
+            $actual = @{}
+            foreach ($f in $files.Keys) {
+                if ($f -eq $manifestRel) { continue }
+                $actual[$f.Substring($prefix.Length).ToLower()] = $files[$f]
+            }
+            $want = @{}
+            foreach ($fe in @($listed.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })) {
+                if ($fe.Name -ne 'dict') { throw 'That package does not match its Manifest.plist.' }
+                $p = Get-DictString $fe 'Path'
+                $sz = Get-DictString $fe 'Size'
+                if (-not $p -or -not (Test-SafeMember $p)) { throw 'That package does not match its Manifest.plist.' }
+                $n = 0
+                [void][long]::TryParse($sz, [ref]$n)
+                $want[$p.ToLower()] = $n
+            }
+            if ($actual.Count -ne $want.Count) { throw 'That package does not match its Manifest.plist.' }
+            foreach ($k in $want.Keys) {
+                if (-not $actual.ContainsKey($k) -or [long]$actual[$k] -ne [long]$want[$k]) {
+                    throw 'That package does not match its Manifest.plist.'
+                }
+            }
+            $kind = 'game'; if ($group -eq 'Apps') { $kind = 'app' }
+            $name = Get-ManifestName $dict
+            if (-not $name) { $name = $id }
+            return @{ kind = $kind; id = $id; name = $name; version = $version }
         }
-        $kind = 'game'; if ($group -eq 'Apps') { $kind = 'app' }
+        # Unencrypted click-wheel bundle: Manifest.plist at the root or in one folder.
+        $manifestRel = $null
+        foreach ($f in $files.Keys) {
+            $base = $f
+            if ($base.Contains('/')) { $base = $base.Substring($base.LastIndexOf('/') + 1) }
+            if ($base -ieq 'Manifest.plist') {
+                if (-not $manifestRel -or $f.Length -lt $manifestRel.Length) { $manifestRel = $f }
+            }
+        }
+        if (-not $manifestRel) { throw 'No Manifest.plist found. That file is not a game bundle.' }
+        $bundle = ''
+        if ($manifestRel.Contains('/')) { $bundle = $manifestRel.Substring(0, $manifestRel.LastIndexOf('/')) }
+        if ($bundle.Contains('/')) { throw 'That file is not a game bundle.' }
+        if ($bundle) {
+            foreach ($f in $files.Keys) { if (-not $f.StartsWith($bundle + '/')) { throw 'That file is not a game bundle.' } }
+        }
+        $dict = Read-PlistDict (Read-ZipText $actualPath $manifestRel)
+        if ((Get-DictNode $dict 'DRM') -and (Get-DictNode $dict 'DRM').Name -eq 'true') { throw $EncryptedMsg }
+        $classic = $null
+        $platforms = Get-DictNode $dict 'Platforms'
+        if ($platforms -and $platforms.Name -eq 'array') {
+            foreach ($p in @($platforms.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })) {
+                if ($p.Name -eq 'dict' -and (Get-DictString $p 'PlatformID') -eq '3') { $classic = $p; break }
+            }
+        } elseif ((Get-DictString $dict 'PlatformID') -eq '3') {
+            $classic = $dict
+        }
+        $exe = ''
+        if ($classic) { $exe = Get-DictString $classic 'ExecutablePath' }
+        if (-not $exe) { $exe = Get-DictString $dict 'ExecutablePath' }
+        if (-not $classic -or -not $exe) { throw 'That game bundle has no iPod classic executable.' }
+        $exeRel = $exe
+        if ($bundle) { $exeRel = $bundle + '/' + $exe }
+        if (-not $files.ContainsKey($exeRel)) { throw 'That game bundle is missing its executable.' }
+        $id = Get-SafeId (Get-DictString $dict 'GUID')
+        if (-not $id) {
+            $stem = [System.IO.Path]::GetFileNameWithoutExtension($path)
+            $id = Get-SafeId $stem
+            if (-not $id) { $id = 'game' }
+        }
         $name = Get-ManifestName $dict
-        if (-not $name) { $name = $id }
-        return @{ kind = $kind; id = $id; name = $name; version = $version }
+        if (-not $name) { $name = [System.IO.Path]::GetFileName($path) }
+        $version = Get-DictString $dict 'Version'
+        if (-not $version) { $version = '1.0' }
+        return @{ kind = 'clickwheel'; id = $id; name = $name; version = $version }
+    } finally {
+        if ($actualPath -ne $path -and (Test-Path $unwrapDir)) { Remove-Item -Recurse -Force $unwrapDir -ErrorAction SilentlyContinue }
     }
-    # Unencrypted click-wheel bundle: Manifest.plist at the root or in one folder.
-    $manifestRel = $null
-    foreach ($f in $files.Keys) {
-        $base = $f
-        if ($base.Contains('/')) { $base = $base.Substring($base.LastIndexOf('/') + 1) }
-        if ($base -ieq 'Manifest.plist') {
-            if (-not $manifestRel -or $f.Length -lt $manifestRel.Length) { $manifestRel = $f }
-        }
-    }
-    if (-not $manifestRel) { throw 'No Manifest.plist found. That file is not a game bundle.' }
-    $bundle = ''
-    if ($manifestRel.Contains('/')) { $bundle = $manifestRel.Substring(0, $manifestRel.LastIndexOf('/')) }
-    if ($bundle.Contains('/')) { throw 'That file is not a game bundle.' }
-    if ($bundle) {
-        foreach ($f in $files.Keys) { if (-not $f.StartsWith($bundle + '/')) { throw 'That file is not a game bundle.' } }
-    }
-    $dict = Read-PlistDict (Read-ZipText $path $manifestRel)
-    if ((Get-DictNode $dict 'DRM') -and (Get-DictNode $dict 'DRM').Name -eq 'true') { throw $EncryptedMsg }
-    $classic = $null
-    $platforms = Get-DictNode $dict 'Platforms'
-    if ($platforms -and $platforms.Name -eq 'array') {
-        foreach ($p in @($platforms.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })) {
-            if ($p.Name -eq 'dict' -and (Get-DictString $p 'PlatformID') -eq '3') { $classic = $p; break }
-        }
-    } elseif ((Get-DictString $dict 'PlatformID') -eq '3') {
-        $classic = $dict
-    }
-    $exe = ''
-    if ($classic) { $exe = Get-DictString $classic 'ExecutablePath' }
-    if (-not $exe) { $exe = Get-DictString $dict 'ExecutablePath' }
-    if (-not $classic -or -not $exe) { throw 'That game bundle has no iPod classic executable.' }
-    $exeRel = $exe
-    if ($bundle) { $exeRel = $bundle + '/' + $exe }
-    if (-not $files.ContainsKey($exeRel)) { throw 'That game bundle is missing its executable.' }
-    $id = Get-SafeId (Get-DictString $dict 'GUID')
-    if (-not $id) {
-        $stem = [System.IO.Path]::GetFileNameWithoutExtension($path)
-        $id = Get-SafeId $stem
-        if (-not $id) { $id = 'game' }
-    }
-    $name = Get-ManifestName $dict
-    if (-not $name) { $name = [System.IO.Path]::GetFileName($path) }
-    $version = Get-DictString $dict 'Version'
-    if (-not $version) { $version = '1.0' }
-    return @{ kind = 'clickwheel'; id = $id; name = $name; version = $version }
 }
 
 function Cmd-InspectFile([string]$path) {
@@ -565,6 +668,7 @@ function Cmd-InstallFile([string]$path) {
     Copy-Item -Force -Path $path -Destination $payload
     $meta = @{ id = $info.id; kind = $info.kind; action = 'install'; payload = $payload; name = $info.name; source = 'file' }
     ($meta | ConvertTo-Json) | Set-Content -Path (Join-Path $StageDir ($info.id + '.json')) -Encoding UTF8
+    Write-ProgressRecord 75 'STAGED'
     Write-Out ("ok`t{0}`t{1}`t{2}" -f $info.kind, $info.id, $info.name)
 }
 
@@ -635,8 +739,10 @@ function Expand-Safe([string]$zipPath, [string]$dest) {
 function Install-Homebrew([string]$drive, [string]$kind, [string]$id, [string]$payload) {
     $group = 'Games'; if ($kind -eq 'app') { $group = 'Apps' }
     $work = Join-Path $StageDir ('.work-' + $id)
+    $unwrapWork = Join-Path $StageDir ('.unwrap-' + $id)
     try {
-        Expand-Safe $payload $work
+        $payloadActual = Unwrap-NestedZipIfNeeded $payload $unwrapWork
+        Expand-Safe $payloadActual $work
         $base = Join-Path $work ("Reprise\" + $group)
         if (Test-Path $base) {
             foreach ($d in (Get-ChildItem -Path $base -Directory)) {
@@ -645,13 +751,18 @@ function Install-Homebrew([string]$drive, [string]$kind, [string]$id, [string]$p
         } else {
             throw 'No RepriseOS homebrew game/app folder found in zip'
         }
-    } finally { if (Test-Path $work) { Remove-Item -Recurse -Force $work } }
+    } finally {
+        if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+        if (Test-Path $unwrapWork) { Remove-Item -Recurse -Force $unwrapWork }
+    }
 }
 
 function Install-Clickwheel([string]$drive, [string]$id, [string]$payload) {
     $work = Join-Path $StageDir ('.work-' + $id)
+    $unwrapWork = Join-Path $StageDir ('.unwrap-' + $id)
     try {
-        Expand-Safe $payload $work
+        $payloadActual = Unwrap-NestedZipIfNeeded $payload $unwrapWork
+        Expand-Safe $payloadActual $work
         $manifests = @(Get-ChildItem -Path $work -Recurse -Filter 'Manifest.plist' -File)
         if ($manifests.Count -eq 0) { throw "$id`: no Manifest.plist in click-wheel game zip" }
         $bundle = $manifests[0].DirectoryName
@@ -663,7 +774,10 @@ function Install-Clickwheel([string]$drive, [string]$id, [string]$payload) {
             }
         }
         Copy-Tree $bundle (Join-Path $drive ("Reprise\Games\" + $id))
-    } finally { if (Test-Path $work) { Remove-Item -Recurse -Force $work } }
+    } finally {
+        if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+        if (Test-Path $unwrapWork) { Remove-Item -Recurse -Force $unwrapWork }
+    }
 }
 
 function Cmd-Apply([string]$drive) {
@@ -715,6 +829,7 @@ function Cmd-Apply([string]$drive) {
         }
         Remove-Item -Force $metaFile.FullName
     }
+    Write-ProgressRecord 100 'DONE'
     Write-Out ("ok`t" + $applied)
 }
 

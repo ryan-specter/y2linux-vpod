@@ -50,6 +50,9 @@ int vpod_play_status_launched(const char *text);
 /* Human status for the shelf while a game is starting ("Launching Doom…"). */
 void vpod_play_status_line(const char *text, char *buf, size_t cap);
 
+/* Store builds present Doom as Freedoom (docs/BUNDLING.md). */
+const char *vpod_play_display_name(const char *name, int store_build);
+
 #ifdef __cplusplus
 }
 #endif

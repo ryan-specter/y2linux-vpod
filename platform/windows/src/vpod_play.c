@@ -356,3 +356,16 @@ void vpod_play_status_line(const char *text, char *buf, size_t cap)
     memcpy(buf, p, n);
     buf[n] = '\0';
 }
+
+const char *vpod_play_display_name(const char *name, int store_build)
+{
+    if (!name) return "";
+    if (store_build && strlen(name) == 4 &&
+        tolower((unsigned char)name[0]) == 'd' &&
+        tolower((unsigned char)name[1]) == 'o' &&
+        tolower((unsigned char)name[2]) == 'o' &&
+        tolower((unsigned char)name[3]) == 'm') {
+        return "Freedoom";
+    }
+    return name;
+}

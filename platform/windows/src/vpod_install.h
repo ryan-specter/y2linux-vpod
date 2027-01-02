@@ -23,6 +23,24 @@ enum {
     VPOD_INSTALL_FAILED
 };
 
+/* Parsed line from VPOD_PROGRESS_FILE (docs/INSTALL-PROGRESS.md). */
+typedef struct {
+    int       percent;
+    char      phase[48];
+    long long bytes_done;
+    long long bytes_total;
+    int       eta_seconds;
+} VpodInstallRecord;
+
+/* Parse "<pct>\t<phase>[\t<done>\t<total>\t<eta>]". Returns 1 on success, 0 if malformed. */
+int vpod_install_parse_record(const char *line, VpodInstallRecord *out);
+
+/* "12.3 of 35.2 MB" (or "12.3 MB"), empty when byte counts are absent. */
+void vpod_install_format_bytes(long long done, long long total, char *buf, size_t cap);
+
+/* "2:41 remaining" (or h:mm:ss), empty when ETA is unknown. */
+void vpod_install_format_eta(int eta_seconds, char *buf, size_t cap);
+
 /* 0..100 for the phase, the downloaded bytes and elapsed time in the phase. */
 int vpod_install_percent(int phase, long long have_bytes, long long total_bytes, int elapsed_ms);
 

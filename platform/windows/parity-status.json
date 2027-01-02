@@ -2,7 +2,7 @@
   "schema": "org.vpod.parity-contract/v1",
   "host": "windows",
   "branch": "platform/windows",
-  "updated": "2027-01-01",
+  "updated": "2027-01-02",
   "authoritative_doc": "docs/PARITY-CONTRACT.md",
   "note": "Host-side status recorded by the wave-1 Windows lane. implemented = code + named portable test / MinGW cross-compile PASS; partial = host side done but blocked on a shared dependency or not measurable on this Mac (no Windows hardware). A WinUI 3 XAML shell (winui/, over vpod-engine.dll) is the primary front-end; the Win32 host remains as fallback.",
   "capabilities": [
@@ -17,7 +17,7 @@
       "id": "C02",
       "label": "Click-wheel input (scroll + 5 buttons)",
       "status": "implemented",
-      "reason": "Capacitive wheel, 5 buttons, keyboard W/A/S/D/arrows/Enter/Space/Backspace and trackpad/mouse wheel modes; test-input PASS; MinGW build PASS.",
+      "reason": "Capacitive wheel, 5 buttons, keyboard W/A/S/D/arrows/Enter/Space/Backspace and trackpad/mouse wheel modes; EVENT_CLICKER (8) gates wheel scroll drag (initialized ON at start/launch); test-input PASS; MinGW build PASS.",
       "evidence": "platform/windows/test-input.c; platform/windows/src/vpod_input.c; platform/windows/winui/ (WinUI 3 shell over vpod-engine.dll)"
     },
     {
@@ -87,7 +87,7 @@
       "id": "C12",
       "label": "Downloads and install progress",
       "status": "implemented",
-      "reason": "Numeric progress card (5->70->72->75->90->95->100 %) driven by the downloaded payload bytes and phase, plus error state; test-install PASS.",
+      "reason": "Numeric progress card driven by 2- or 5-field VPOD_PROGRESS_FILE (with bytes done/total and 3 s rolling ETA from chunked 256 KiB downloads in vpod-install-ctl.ps1, plus STAGED/DONE marks) falling back to the 5->70->72->75->90->95->100 % ladder, plus error state; test-install PASS.",
       "evidence": "platform/windows/src/vpod_install.c; platform/windows/test-install.c"
     },
     {
@@ -101,7 +101,7 @@
       "id": "C14",
       "label": "vPod Play no-GUI launch + exit to menu",
       "status": "implemented",
-      "reason": "Play shell does not paint the guest boot GUI until play-launcher reports launch; exit in the play-launcher status file stops the guest and returns to the shelf; Expose Full Firmware toggle (play_expose) persisted; test-play status helpers PASS.",
+      "reason": "Play shell does not paint the guest boot GUI until play-launcher reports launch; tracks EVENT_GAME_LIFE (7); exit in the play-launcher status file stops the guest and returns to the shelf; Expose Full Firmware toggle (play_expose) persisted; nested-zip unwrap and store Doom->Freedoom rename added in vpod-install-ctl.ps1; test-play status helpers PASS.",
       "evidence": "platform/windows/src/vpod_win.c; platform/windows/src/vpod_play.c; platform/windows/test-play.c; platform/windows/winui/ (WinUI 3 shell over vpod-engine.dll)"
     },
     {

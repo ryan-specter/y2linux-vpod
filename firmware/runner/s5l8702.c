@@ -4855,12 +4855,29 @@ static void dmac_drain_channel(int which, int ch, uint64_t now_us) {
             }
             if (sinc) c->src += bytes;
         } else {
-            for (uint32_t i = 0; i < count; i++) {
-                uint32_t v = 0;
-                uint32_t sa = c->src + (sinc ? i * swidth : 0u);
-                uint32_t da = c->dst + (dinc ? i * swidth : 0u);
-                s5l8702_mem_read(sa, (int)swidth, &v);
-                s5l8702_mem_write(da, (int)swidth, v);
+            /* Plain RAM-to-RAM copy: use one memcpy when both ends resolve to
+             * RAM and neither guest nor host ranges overlap. */
+            int copied = 0;
+            if (sinc && dinc) {
+                const uint8_t *src = s5l8702_ram_ptr(c->src, bytes);
+                uint8_t *dst = s5l8702_ram_ptr(c->dst, bytes);
+                if (src && dst &&
+                    ((uint64_t)c->dst + bytes <= c->src ||
+                     (uint64_t)c->src + bytes <= c->dst) &&
+                    ((uintptr_t)dst + bytes <= (uintptr_t)src ||
+                     (uintptr_t)src + bytes <= (uintptr_t)dst)) {
+                    memcpy(dst, src, bytes);
+                    copied = 1;
+                }
+            }
+            if (!copied) {
+                for (uint32_t i = 0; i < count; i++) {
+                    uint32_t v = 0;
+                    uint32_t sa = c->src + (sinc ? i * swidth : 0u);
+                    uint32_t da = c->dst + (dinc ? i * swidth : 0u);
+                    s5l8702_mem_read(sa, (int)swidth, &v);
+                    s5l8702_mem_write(da, (int)swidth, v);
+                }
             }
             if (sinc) c->src += bytes;
             if (dinc) c->dst += bytes;

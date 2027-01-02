@@ -117,6 +117,8 @@ typedef struct {
 #define EVENT_VOLUME     2u
 #define EVENT_BACKLIGHT  3u
 #define EVENT_AUDIO_RATE 5u
+#define EVENT_GAME_LIFE  7u
+#define EVENT_CLICKER    8u
 #define EVENT_TRACK      9u  /* FRAMEOUT_EVENT_TRACK: the guest opened a track */
 #define EVENT_PLAYSTATE 10u  /* FRAMEOUT_EVENT_PLAYSTATE: 1 playing, 0 stopped */
 #define WM_VPOD_TRACK (WM_APP + 3)
@@ -259,12 +261,18 @@ typedef struct {
 
     /* Sleep suppression (C19) */
     int            sleep_held;
+    int            game_life;
+    int            clicker_on;
 
     /* Numeric install progress (C12) */
     volatile LONG  install_phase;
     int            install_remove;
     int            install_job;        /* 0 none, 1 change, 2 install file, 3 update all */
     int            install_pct;
+    long long      install_bytes_done;
+    long long      install_bytes_total;
+    int            install_eta_sec;
+    char           install_progress_path[700];
     int            install_started_ms;
     volatile LONG  install_result;
     long long      install_total;
@@ -557,6 +565,15 @@ static DWORD WINAPI frame_reader_proc(LPVOID arg) {
                     /* Desktop hosts keep 100% simulated backlight and show a hint when <= 8/32. */
                     InterlockedExchange(&a->backlight_level, (LONG)(val & 0xffu));
                     InvalidateRect(a->hwnd, &a->screen_rect, FALSE);
+                }
+                if (kind == EVENT_GAME_LIFE) a->game_life = val ? 1 : 0;
+                if (kind == EVENT_CLICKER) {
+                    int on = val ? 1 : 0;
+                    if (a->clicker_on && !on && a->dragging_wheel) {
+                        send_byte(a, '&');
+                        a->wheel_pos = -1;
+                    }
+                    a->clicker_on = on;
                 }
                 if (kind == EVENT_TRACK) PostMessageA(a->hwnd, WM_VPOD_TRACK, 0, 0);
                 if (kind == EVENT_PLAYSTATE) PostMessageA(a->hwnd, WM_VPOD_PLAYSTATE, val ? 1 : 0, 0);
@@ -1175,6 +1192,8 @@ static void start_runner(AppState *a) {
     sleep_suppress(a, 1);
     a->gaming_valid = 0;
     a->media_playing = 0;
+    a->game_life = 0;
+    a->clicker_on = 1;
     a->has_frame = 0;
 }
 
@@ -1330,6 +1349,17 @@ static void paint_install_card(AppState *a, HDC hdc) {
     char label[160];
     int pct = a->install_phase == VPOD_INSTALL_FAILED ? -1 : a->install_pct;
     vpod_install_label(a->install_phase, a->install_subject, a->install_remove, pct, label, sizeof label);
+    if (a->install_phase == VPOD_INSTALL_STAGING || a->install_phase == VPOD_INSTALL_APPLYING) {
+        char bstr[48], estr[48];
+        vpod_install_format_bytes(a->install_bytes_done, a->install_bytes_total, bstr, sizeof bstr);
+        vpod_install_format_eta(a->install_eta_sec, estr, sizeof estr);
+        if (bstr[0] || estr[0]) {
+            size_t len = strlen(label);
+            snprintf(label + len, sizeof label - len, "%s%s%s%s",
+                     bstr[0] ? " \xC2\xB7 " : "", bstr,
+                     estr[0] ? " \xC2\xB7 " : "", estr);
+        }
+    }
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, text);
     RECT tr = { panel.left + 18, panel.top + 60, panel.right - 18, panel.top + 96 };
@@ -1779,6 +1809,16 @@ static void install_begin(AppState *a, int job, const char *kind, const char *id
     snprintf(a->install_path, sizeof a->install_path, "%s", path ? path : "");
     a->install_total = total_bytes;
     a->install_pct = 0;
+    a->install_bytes_done = -1;
+    a->install_bytes_total = -1;
+    a->install_eta_sec = -1;
+    {
+        char ddir[400];
+        vpod_data_dir(ddir, sizeof ddir);
+        snprintf(a->install_progress_path, sizeof a->install_progress_path, "%s\\install-progress", ddir);
+        DeleteFileA(a->install_progress_path);
+        vpod_win_setenv("VPOD_PROGRESS_FILE", a->install_progress_path, 1);
+    }
     a->install_error[0] = '\0';
     a->install_result = -1;
     a->install_was_running = a->runner_proc != NULL;
@@ -1803,6 +1843,28 @@ static void install_tick(AppState *a) {
         phase == VPOD_INSTALL_DONE || phase == VPOD_INSTALL_RESTARTING) return;
     int elapsed = (int)GetTickCount() - a->install_started_ms;
     long long have = 0;
+    int parsed = 0;
+    if (a->install_progress_path[0]) {
+        FILE *pf = fopen(a->install_progress_path, "r");
+        if (pf) {
+            char line[256] = "";
+            if (fgets(line, sizeof line, pf)) {
+                VpodInstallRecord rec;
+                if (vpod_install_parse_record(line, &rec)) {
+                    a->install_pct = rec.percent;
+                    a->install_bytes_done = rec.bytes_done;
+                    a->install_bytes_total = rec.bytes_total;
+                    a->install_eta_sec = rec.eta_seconds;
+                    parsed = 1;
+                }
+            }
+            fclose(pf);
+        }
+    }
+    if (parsed) {
+        InvalidateRect(a->hwnd, &a->screen_rect, FALSE);
+        return;
+    }
     if (phase == VPOD_INSTALL_STAGING && a->install_total > 0 && a->install_id[0]) {
         char ddir[400], p[900];
         vpod_data_dir(ddir, sizeof ddir);
@@ -3058,6 +3120,7 @@ static void app_pointer_move(AppState *a, int x, int y) {
         return;
     }
     if (a->dragging_wheel && !a->hold_on) {
+        if (!a->clicker_on) return;
         if (!a->wheel_moved &&
             abs(x - a->wheel_down_x) + abs(y - a->wheel_down_y) >= 3) {
             a->wheel_moved = 1;
@@ -3426,6 +3489,8 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR cmdline, int show) {
     if (g_app.host_volume_pct < 0) g_app.host_volume_pct = 0;
     if (g_app.host_volume_pct > 100) g_app.host_volume_pct = 100;
     g_app.action_delay_ms = 40;
+    g_app.game_life = 0;
+    g_app.clicker_on = 1;
     register_touchpad_capable();
     g_app.battery_passthrough = vpod_battery_setting_load(g_app.settings_path);
     {

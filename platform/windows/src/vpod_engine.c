@@ -35,6 +35,8 @@
 #define EVENT_MAGIC 0x31455049u /* "IPE1" */
 #define EVENT_VOLUME 2u
 #define EVENT_AUDIO_RATE 5u
+#define EVENT_GAME_LIFE 7u
+#define EVENT_CLICKER 8u
 #define EVENT_TRACK 9u
 #define EVENT_PLAYSTATE 10u
 
@@ -68,6 +70,8 @@ struct VpodEngine {
     int           play_mode;
     int           play_running;
     int           play_expose;
+    int           game_life;
+    int           clicker_on;
     int           gaming_extras;
     int           gaming_valid;
     int           gaming_rewind_held;
@@ -100,6 +104,10 @@ struct VpodEngine {
     int           install_job;
     int           install_remove;
     int           install_pct;
+    long long     install_bytes_done;
+    long long     install_bytes_total;
+    int           install_eta_sec;
+    char          install_progress_path[700];
     int           install_started_ms;
     long long     install_total;
     char          install_subject[64];
@@ -266,6 +274,8 @@ static DWORD WINAPI engine_frame_proc(LPVOID arg) {
                     if (pct != e->volume_pct) e->volume_pct = pct;
                 }
                 if (kind == 3) e->backlight = (int)(val & 0xffu);
+                if (kind == EVENT_GAME_LIFE) e->game_life = val ? 1 : 0;
+                if (kind == EVENT_CLICKER) e->clicker_on = val ? 1 : 0;
                 if (kind == EVENT_TRACK) media_refresh_track(e);
                 if (kind == EVENT_PLAYSTATE) { e->media_playing = val ? 1 : 0; media_publish(e); }
                 continue;
@@ -590,6 +600,8 @@ static int engine_start(VpodEngine *e) {
     sleep_suppress(e, 1);
     e->gaming_valid = 0;
     e->media_playing = 0;
+    e->game_life = 0;
+    e->clicker_on = 1;
     return 0;
 }
 
@@ -659,6 +671,8 @@ VPOD_ENGINE_API VpodEngine *vpod_engine_create(void) {
     if (e->volume_pct < 0) e->volume_pct = 0;
     if (e->volume_pct > 100) e->volume_pct = 100;
     e->backlight = 32;
+    e->game_life = 0;
+    e->clicker_on = 1;
     {
         const char *loc = getenv("VPOD_DRIVE_LOCATION");
         if (loc && *loc) snprintf(e->storage_location, sizeof e->storage_location, "%s", loc);
@@ -727,16 +741,36 @@ VPOD_ENGINE_API void vpod_engine_pump(VpodEngine *e) {
         int phase = e->install_phase;
         int elapsed = (int)GetTickCount() - e->install_started_ms;
         long long have = 0;
-        if (phase == VPOD_INSTALL_STAGING && e->install_total > 0 && e->install_id[0]) {
-            char p[900];
-            const char *ext = strcmp(e->install_kind, "extension") == 0 ? "rvx" : "zip";
-            snprintf(p, sizeof p, "%s\\staged\\%s.%s", e->data_dir, e->install_id, ext);
-            WIN32_FILE_ATTRIBUTE_DATA fa;
-            if (GetFileAttributesExA(p, GetFileExInfoStandard, &fa))
-                have = ((long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+        int parsed = 0;
+        if (e->install_progress_path[0]) {
+            FILE *pf = fopen(e->install_progress_path, "r");
+            if (pf) {
+                char line[256] = "";
+                if (fgets(line, sizeof line, pf)) {
+                    VpodInstallRecord rec;
+                    if (vpod_install_parse_record(line, &rec)) {
+                        e->install_pct = rec.percent;
+                        e->install_bytes_done = rec.bytes_done;
+                        e->install_bytes_total = rec.bytes_total;
+                        e->install_eta_sec = rec.eta_seconds;
+                        parsed = 1;
+                    }
+                }
+                fclose(pf);
+            }
         }
-        int pct = vpod_install_percent(phase, have, e->install_total, elapsed);
-        if (pct >= 0) e->install_pct = pct;
+        if (!parsed) {
+            if (phase == VPOD_INSTALL_STAGING && e->install_total > 0 && e->install_id[0]) {
+                char p[900];
+                const char *ext = strcmp(e->install_kind, "extension") == 0 ? "rvx" : "zip";
+                snprintf(p, sizeof p, "%s\\staged\\%s.%s", e->data_dir, e->install_id, ext);
+                WIN32_FILE_ATTRIBUTE_DATA fa;
+                if (GetFileAttributesExA(p, GetFileExInfoStandard, &fa))
+                    have = ((long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+            }
+            int pct = vpod_install_percent(phase, have, e->install_total, elapsed);
+            if (pct >= 0) e->install_pct = pct;
+        }
     }
 }
 
@@ -816,9 +850,19 @@ VPOD_ENGINE_API void vpod_engine_status(VpodEngine *e, VpodEngineStatus *out) {
     out->install_active = e->install_phase != VPOD_INSTALL_IDLE;
     out->install_phase = (int)e->install_phase;
     out->install_pct = e->install_pct;
-    if (e->install_phase != VPOD_INSTALL_IDLE)
+    if (e->install_phase != VPOD_INSTALL_IDLE) {
         vpod_install_label((int)e->install_phase, e->install_subject, e->install_remove,
                            e->install_pct, out->install_label, sizeof out->install_label);
+        char bstr[64], estr[64];
+        vpod_install_format_bytes(e->install_bytes_done, e->install_bytes_total, bstr, sizeof bstr);
+        vpod_install_format_eta(e->install_eta_sec, estr, sizeof estr);
+        if (bstr[0] || estr[0]) {
+            size_t len = strlen(out->install_label);
+            snprintf(out->install_label + len, sizeof out->install_label - len,
+                     "%s%s%s%s", bstr[0] ? " · " : "", bstr,
+                     estr[0] ? " · " : "", estr);
+        }
+    }
     snprintf(out->install_error, sizeof out->install_error, "%s", e->install_error);
     out->volume_pct = e->volume_pct;
     out->muted = e->muted;
@@ -1025,6 +1069,12 @@ VPOD_ENGINE_API int vpod_engine_install(VpodEngine *e, int job, const char *kind
     snprintf(e->install_path, sizeof e->install_path, "%s", path ? path : "");
     e->install_total = 0;
     e->install_pct = 0;
+    e->install_bytes_done = -1;
+    e->install_bytes_total = -1;
+    e->install_eta_sec = -1;
+    snprintf(e->install_progress_path, sizeof e->install_progress_path, "%s\\install-progress", e->data_dir);
+    DeleteFileA(e->install_progress_path);
+    vpod_win_setenv("VPOD_PROGRESS_FILE", e->install_progress_path, 1);
     e->install_error[0] = '\0';
     e->install_result = -1;
     e->install_was_running = e->runner_proc != NULL;

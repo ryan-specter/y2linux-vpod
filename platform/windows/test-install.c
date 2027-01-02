@@ -46,7 +46,24 @@ int main(void) {
     vpod_install_label(VPOD_INSTALL_STAGING, "Doom", 0, -1, buf, sizeof buf);
     check(strstr(buf, "42%") == NULL && strstr(buf, "Installing Doom") != NULL, "no percent when unknown");
 
+    /* Shared 2- and 5-field VPOD_PROGRESS_FILE record parsing and formatting. */
+    VpodInstallRecord rec;
+    check(vpod_install_parse_record("40\tINSTALLING\n", &rec) && rec.percent == 40
+          && strcmp(rec.phase, "INSTALLING") == 0 && rec.bytes_done == -1 && rec.eta_seconds == -1,
+          "2-field record parses");
+    check(vpod_install_parse_record("42\tDOWNLOADING\t12918456\t36909875\t161\n", &rec)
+          && rec.percent == 42 && rec.bytes_done == 12918456 && rec.bytes_total == 36909875
+          && rec.eta_seconds == 161, "5-field record parses");
+    char bstr[64], estr[64];
+    vpod_install_format_bytes(rec.bytes_done, rec.bytes_total, bstr, sizeof bstr);
+    vpod_install_format_eta(rec.eta_seconds, estr, sizeof estr);
+    check(strcmp(bstr, "12.3 of 35.2 MB") == 0, "bytes formatted");
+    check(strcmp(estr, "2:41 remaining") == 0, "eta formatted");
+    vpod_install_format_eta(3661, estr, sizeof estr);
+    check(strcmp(estr, "1:01:01 remaining") == 0, "long eta formatted");
+    check(!vpod_install_parse_record("120\tBAD\n", &rec), "out-of-range percent rejected");
+
     if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }
-    printf("test-install: PASS (numeric progress ladder and labels)\n");
+    printf("test-install: PASS (numeric progress ladder, labels, 5-field record)\n");
     return 0;
 }

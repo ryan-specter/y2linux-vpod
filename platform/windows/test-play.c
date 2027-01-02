@@ -146,6 +146,9 @@ int main(void)
     check(strcmp(status_line, "launch row 1") == 0, "status line strips the v7 prefix");
     vpod_play_status_line("", status_line, sizeof status_line);
     check(status_line[0] == '\0', "empty status line is empty");
+    check(strcmp(vpod_play_display_name("Doom", 1), "Freedoom") == 0, "store renames Doom to Freedoom");
+    check(strcmp(vpod_play_display_name("Doom", 0), "Doom") == 0, "direct keeps Doom");
+    check(strcmp(vpod_play_display_name("Chess", 1), "Chess") == 0, "other names untouched");
     snprintf(path, sizeof path, "%s/iTunesArtwork", dir); remove(path);
     rmdir(dir);
     if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }

@@ -508,3 +508,20 @@ Tests: `test-input.c`, `test-play.c`, `test-battery.c`, `test-gaming.c`,
   no .NET SDK) — `dotnet publish` on Windows is the first build.
 - The Win32 host `vpod-win.exe` stays as the fallback with the wave-1 parity
   features intact (portable tests and MinGW builds still PASS).
+
+## Cross-platform parity pass (2027-01-02)
+
+- **Added:** `EVENT_GAME_LIFE` (7) and `EVENT_CLICKER` (8) handling in both
+  `vpod_engine.c` and `vpod_win.c` (`clicker_on` initialized to 1 at init/start
+  so scroll works before the first event, gating wheel drag in `vpod_win.c`);
+  5-field `VPOD_PROGRESS_FILE` parsing (`vpod_install_parse_record`, bytes and
+  ETA formatting in `vpod_install.c`, appended to `install_label` without
+  changing `VpodEngineStatus` layout); chunked 256 KiB download progress with
+  3 s rolling ETA, `STAGED`/`DONE` marks, single-level nested-zip unwrap and
+  store Doom-to-Freedoom display rename in `vpod-install-ctl.ps1`; and the
+  shared DMAC non-overlapping RAM `memcpy` fast path in
+  `firmware/runner/s5l8702.c` (`test-s5l8702.c` includes `6a`/`6b` capture
+  assertions and DMAC non-overlap/overlap tests).
+- **Not verified on Windows hardware:** live Win32/WinUI 3 execution,
+  PowerShell `vpod-install-ctl.ps1` execution (`pwsh` unavailable on this Mac;
+  checked only for delimiter balance), and live downloads.
