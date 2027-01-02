@@ -96,11 +96,15 @@ function Encode-Path([string]$name) {
 
 function Load-Catalog([bool]$force) {
     Ensure-Dirs
-    if (-not $force -and (Test-Path $CacheFile)) {
-        $age = (Get-Date) - (Get-Item $CacheFile).LastWriteTime
-        if ($age.TotalSeconds -lt 1800) {
-            try { return (Get-Content -Raw -Path $CacheFile | ConvertFrom-Json) } catch { }
+    $cached = @()
+    if (Test-Path $CacheFile) {
+        if (-not $force) {
+            $age = (Get-Date) - (Get-Item $CacheFile).LastWriteTime
+            if ($age.TotalSeconds -lt 1800) {
+                try { return (Get-Content -Raw -Path $CacheFile | ConvertFrom-Json) } catch { }
+            }
         }
+        try { $cached = @(Get-Content -Raw -Path $CacheFile | ConvertFrom-Json) } catch { $cached = @() }
     }
     $items = New-Object System.Collections.ArrayList
     $seen = @{}
@@ -186,6 +190,17 @@ function Load-Catalog([bool]$force) {
                 sha256 = $sha; requires = @('homebrew')
             })
         }
+    }
+    # A source that could not be reached keeps its previously cached rows, so
+    # a refresh while offline never empties the Games list.
+    if (-not $ext -or -not $own) {
+        foreach ($c in $cached) { if ($c.kind -eq 'extension') { [void]$items.Add($c) } }
+    }
+    if (-not $hb) {
+        foreach ($c in $cached) { if ($c.kind -eq 'game' -or $c.kind -eq 'app') { [void]$items.Add($c) } }
+    }
+    if (-not $cw) {
+        foreach ($c in $cached) { if ($c.kind -eq 'clickwheel') { [void]$items.Add($c) } }
     }
     $merged = New-Object System.Collections.ArrayList
     foreach ($it in $items) {
@@ -715,6 +730,12 @@ function Cmd-Pending {
     }
 }
 
+function Cmd-RefreshCatalog {
+    Ensure-Dirs
+    [void](Load-Catalog $true)
+    Write-Out 'ok'
+}
+
 function Cmd-UpdateAll {
     Ensure-Dirs
     $catalog = Load-Catalog $true
@@ -908,6 +929,7 @@ switch ($Verb) {
     '--install-firmware' { if (-not $A1) { Fail 'Usage: --install-firmware PATH' }; Cmd-InstallFirmware $A1 }
     '--install-games' { if (-not $A1) { Fail 'Usage: --install-games PATH' }; Cmd-InstallGames $A1 }
     '--update-all' { if ($StoreMode) { Fail 'Online updates are off in the Store edition.' }; Cmd-UpdateAll }
+    '--refresh-catalog' { if ($StoreMode) { Fail 'Online catalog downloads are off in the Store edition.' }; Cmd-RefreshCatalog }
     '--update-reprise' { if ($StoreMode) { Fail 'Online updates are off in the Store edition.' }; Cmd-UpdateReprise $A1 }
     'update' { if ($StoreMode) { Fail 'Online updates are off in the Store edition.' }; Cmd-UpdateAll }
     default { Fail "Unsupported install verb: $Verb" }

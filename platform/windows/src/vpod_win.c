@@ -2372,39 +2372,71 @@ static void show_get_more_at(AppState *a, POINT screen_pt) {
     if (!get_more_supported(a)) return;
     char drive[MAX_PATH];
     gm_drive_folder(a, drive, sizeof drive);
+    /* Refresh the online catalogs first so newly listed RepriseOS homebrew
+     * games appear without waiting for the cache TTL. Best effort: offline
+     * keeps the cached catalog. */
+    char ignore[64];
+    vpod_ext_catalog_cmd2(&a->ext, "--refresh-catalog", NULL, NULL, ignore, sizeof ignore);
     char text[32768];
     text[0] = '\0';
     if (vpod_ext_catalog_cmd2(&a->ext, "--list", "all", NULL, text, sizeof text) != 0) text[0] = '\0';
     int count = vpod_get_more_parse(text, a->gm_rows, 128);
     a->gm_count = count;
     int updates = vpod_get_more_update_count(a->gm_rows, count);
-    if (count == 0) {
-        MessageBoxA(a->hwnd, "Check the network connection and try again.",
-                    "The catalog is empty", MB_OK | MB_ICONINFORMATION);
-        return;
-    }
     HMENU menu = CreatePopupMenu();
     AppendMenuA(menu, MF_STRING | MF_DISABLED, 0, "Choose an item to install or remove it");
-    static const char *const kinds[4] = { "clickwheel", "game", "app", "extension" };
-    static const char *const titles[4] = { "Click-wheel Games", "Games", "Apps", "Extensions" };
-    for (int k = 0; k < 4; k++) {
+    /* Games is ONE combined list of RepriseOS homebrew and click-wheel
+     * archive games sorted by name; Apps and Extensions are their own groups. */
+    static const char *const kinds[3] = { "games", "app", "extension" };
+    static const char *const titles[3] = { "Games", "Apps", "Extensions" };
+    int game_idx[128];
+    int game_n = 0;
+    for (int i = 0; i < count && game_n < 128; i++)
+        if (strcmp(a->gm_rows[i].kind, "game") == 0 || strcmp(a->gm_rows[i].kind, "clickwheel") == 0)
+            game_idx[game_n++] = i;
+    for (int i = 1; i < game_n; i++) {
+        int v = game_idx[i], j = i - 1;
+        while (j >= 0 && _stricmp(a->gm_rows[game_idx[j]].name, a->gm_rows[v].name) > 0) {
+            game_idx[j + 1] = game_idx[j];
+            j--;
+        }
+        game_idx[j + 1] = v;
+    }
+    for (int k = 0; k < 3; k++) {
         HMENU sub = CreatePopupMenu();
         int n = 0;
-        for (int i = 0; i < count; i++) {
-            if (strcmp(a->gm_rows[i].kind, kinds[k]) != 0) continue;
-            char title[160];
-            const char *suffix = strcmp(a->gm_rows[i].state, "update") == 0 ? "  [Update available]"
-                               : (strcmp(a->gm_rows[i].state, "staged") == 0 ? "  \xE2\x80\x94 Restart needed" : "");
-            snprintf(title, sizeof title, "%s  %s%s", a->gm_rows[i].name, a->gm_rows[i].version, suffix);
-            UINT flags = MF_STRING | ((strcmp(a->gm_rows[i].state, "installed") == 0 ||
-                                       strcmp(a->gm_rows[i].state, "update") == 0) ? MF_CHECKED : 0);
-            AppendMenuA(sub, flags, 400 + i, title);
-            n++;
-        }
-        if (k == 1) {
-            if (n > 0) AppendMenuA(sub, MF_SEPARATOR, 0, NULL);
+        if (k == 0) {
+            for (int g = 0; g < game_n; g++) {
+                int i = game_idx[g];
+                char title[160];
+                const char *suffix = strcmp(a->gm_rows[i].state, "update") == 0 ? "  [Update available]"
+                                   : (strcmp(a->gm_rows[i].state, "staged") == 0 ? "  \xE2\x80\x94 Restart needed" : "");
+                snprintf(title, sizeof title, "%s  %s%s", a->gm_rows[i].name, a->gm_rows[i].version, suffix);
+                UINT flags = MF_STRING | ((strcmp(a->gm_rows[i].state, "installed") == 0 ||
+                                           strcmp(a->gm_rows[i].state, "update") == 0) ? MF_CHECKED : 0);
+                AppendMenuA(sub, flags, 400 + i, title);
+                n++;
+            }
+            if (n == 0) {
+                AppendMenuA(sub, MF_STRING | MF_DISABLED, 0,
+                            "The catalog could not be reached \xE2\x80\x94 check the network connection");
+            } else {
+                AppendMenuA(sub, MF_SEPARATOR, 0, NULL);
+            }
             AppendMenuA(sub, MF_STRING, 490, "Install from File\xE2\x80\xA6");
             n++;
+        } else {
+            for (int i = 0; i < count; i++) {
+                if (strcmp(a->gm_rows[i].kind, kinds[k]) != 0) continue;
+                char title[160];
+                const char *suffix = strcmp(a->gm_rows[i].state, "update") == 0 ? "  [Update available]"
+                                   : (strcmp(a->gm_rows[i].state, "staged") == 0 ? "  \xE2\x80\x94 Restart needed" : "");
+                snprintf(title, sizeof title, "%s  %s%s", a->gm_rows[i].name, a->gm_rows[i].version, suffix);
+                UINT flags = MF_STRING | ((strcmp(a->gm_rows[i].state, "installed") == 0 ||
+                                           strcmp(a->gm_rows[i].state, "update") == 0) ? MF_CHECKED : 0);
+                AppendMenuA(sub, flags, 400 + i, title);
+                n++;
+            }
         }
         if (n > 0) AppendMenuA(menu, MF_POPUP, (UINT_PTR)sub, titles[k]);
         else DestroyMenu(sub);

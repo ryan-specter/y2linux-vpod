@@ -166,14 +166,18 @@ imports `.ics` files; see `docs/CALENDARS.md`.
 
 The toolbar follows the macOS host: HOLD pill, system selector pill, `+` Get
 More, mute + volume slider, battery pill, settings/sliders, close. `+` opens
-Get More with the same four groups as the Mac submenus and Android pages:
-**Click-wheel Games**, **Games**, **Apps**, **Extensions**, from the host
+Get More with the same groups as the Mac submenus and Android pages:
+**Games**, **Apps**, **Extensions**, from the host
 catalog tool `vpod-install-ctl.cmd` (shipped beside `vpod-win.exe`; override
 with `VPOD_EXTENSION_CATALOG`; runs `vpod-install-ctl.ps1` on the built-in
-Windows PowerShell 5.1). **Games** ends with **Install from File…** for a local
-unencrypted zip or `.ipg` bundle (a RepriseOS homebrew package, or a
-click-wheel bundle with no `.sinf` and DRM off), checked before anything is
-staged. Y2-only and host-provided extensions (Wi-Fi, Bluetooth, radio, TV-out,
+Windows PowerShell 5.1). **Games** is ONE combined list of RepriseOS homebrew
+games and click-wheel archive games sorted by name, and always ends with
+**Install from File…** for a local unencrypted zip or `.ipg` bundle (a
+RepriseOS homebrew package, or a click-wheel bundle with no `.sinf` and DRM
+off), checked before anything is staged. Opening Get More refreshes the online
+catalogs first (`--refresh-catalog`) so newly listed RepriseOS homebrew games
+appear; when the catalog cannot be reached the Games submenu says so and
+Install from File… is the row that works. Y2-only and host-provided extensions (Wi-Fi, Bluetooth, radio, TV-out,
 YouTube Music, power off, RepriseOS update, ExtDiag, Get More, Voice Memos, USB
 debug, iAP auth, battery percentage) are hidden. Choosing an item asks first
 ("Install <name>? … Install & Restart"), stops the guest, downloads and checks
@@ -181,8 +185,8 @@ the package, applies it to the folder drive, restarts the guest and says
 "Installed <name> — vPod restarted to finish." (Remove asks the same way.) The
 catalog tool verbs are `--list all`, `--stage KIND ID`, `--remove KIND ID`,
 `--apply DIR`, `--inspect-file PATH`, `--install-file PATH`, `--pending`,
-`--install-firmware PATH`, `--install-games PATH`, `--update-all` and
-`--update-reprise DIR`.
+`--install-firmware PATH`, `--install-games PATH`, `--refresh-catalog`,
+`--update-all` and `--update-reprise DIR`.
 "Sync Folder to iTunesDB" warns that the iPod stops while the library updates,
 stops and restarts the guest around the sync, and confirms the track count;
 "Check System Updates" reports what happened and that anything new applies at
