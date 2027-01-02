@@ -256,6 +256,42 @@ public final class DriveSetupTest {
         try { DriveSetup.queueCalendar(cal, "bad.ics", "not a calendar".getBytes("UTF-8")); }
         catch (IOException e) { badIcs = e.getMessage().contains("iCalendar"); }
         check(badIcs, "bad calendar refused");
+
+        // Rockbox fork backup creates backup.json and survives startFresh.
+        File fk = new File(t, "fork drive");
+        put(new File(fk, ".rockbox/config.cfg"), "theme=dark\n");
+        put(new File(fk, "Music/song.mp3"), "x");
+        File bdir = DriveSetup.backupRockboxForks(fk);
+        check(bdir != null && new File(bdir, "backup.json").isFile(), "fork backup.json created");
+        String bjson = get(new File(bdir, "backup.json"));
+        check(bjson.contains("\".rockbox\"") && bjson.contains("\"files\":1"), "backup.json contents");
+        DriveSetup.startFresh(fk, true);
+        check(!new File(fk, "Music").exists(), "startFresh emptied music");
+        check(new File(bdir, "backup.json").isFile(), "fork backup survives startFresh");
+
+        // Nested zip unwrap: outer wrapper with __MACOSX and one inner game zip
+        // unpacks to exact Reprise/Games/<id>/Manifest.plist.
+        File nestedDrive = new File(t, "nested drive");
+        File innerZip = new File(t, "inner.zip");
+        Map<String, String> innerEntries = new HashMap<>();
+        innerEntries.put("Game/Manifest.plist", manifest);
+        innerEntries.put("Game/Game.bin", "code");
+        zipFile(innerZip, innerEntries);
+        File outerZip = new File(DriveSetup.pending(nestedDrive), "33030.clickwheel.zip");
+        outerZip.getParentFile().mkdirs();
+        try (ZipOutputStream z = new ZipOutputStream(new FileOutputStream(outerZip))) {
+            z.putNextEntry(new ZipEntry("__MACOSX/._junk"));
+            z.write("junk".getBytes());
+            z.closeEntry();
+            z.putNextEntry(new ZipEntry("GameWrap/inner.zip"));
+            z.write(Files.readAllBytes(innerZip.toPath()));
+            z.closeEntry();
+        }
+        DriveSetup.applyCatalog(nestedDrive);
+        check(new File(nestedDrive, "Reprise/Games/33030/Manifest.plist").isFile(),
+                "nested zip unpacked to exact Reprise/Games/<id>/Manifest.plist");
+        check(new File(nestedDrive, "Reprise/Games/33030/Game.bin").isFile(),
+                "nested zip payload copied");
         System.out.println("PASS drive setup");
     }
 }

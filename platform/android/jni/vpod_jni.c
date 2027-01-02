@@ -301,6 +301,29 @@ Java_org_vpod_classic_MainActivity_nativeSetHostPower(JNIEnv *env, jobject thiz,
     (*env)->ReleaseStringUTFChars(env, jpath, path);
 }
 
+JNIEXPORT void JNICALL
+Java_org_vpod_classic_MainActivity_nativeSetGamingExtras(JNIEnv *env, jobject thiz,
+        jboolean enabled, jstring jdir, jstring jgame) {
+    (void)thiz;
+    const char *dir = jdir ? (*env)->GetStringUTFChars(env, jdir, NULL) : NULL;
+    const char *game = jgame ? (*env)->GetStringUTFChars(env, jgame, NULL) : NULL;
+    if (enabled && dir && *dir) {
+        setenv("VPOD_GAMING_EXTRAS", "1", 1);
+        setenv("VPOD_GAMING_DIR", dir, 1);
+        setenv("VPOD_GAMING_GAME", (game && *game) ? game : "classic", 1);
+        setenv("VPOD_REWIND_INTERVAL_MS", "1000", 0);
+        setenv("VPOD_REWIND_MB", "48", 0);
+    } else {
+        unsetenv("VPOD_GAMING_EXTRAS");
+        unsetenv("VPOD_GAMING_DIR");
+        unsetenv("VPOD_GAMING_GAME");
+        unsetenv("VPOD_REWIND_INTERVAL_MS");
+        unsetenv("VPOD_REWIND_MB");
+    }
+    if (dir) (*env)->ReleaseStringUTFChars(env, jdir, dir);
+    if (game) (*env)->ReleaseStringUTFChars(env, jgame, game);
+}
+
 JNIEXPORT jstring JNICALL
 Java_org_vpod_classic_MainActivity_nativeExtensionCmd(JNIEnv *env, jobject thiz,
         jstring jtool, jstring jverb, jstring jarg) {

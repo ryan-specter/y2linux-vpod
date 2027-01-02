@@ -121,6 +121,7 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     private static native String nativeGuid();
     private static native String nativeExtensionCmd(String tool, String verb, String arg);
     private static native void nativeSetHostPower(String path);
+    private static native void nativeSetGamingExtras(boolean enabled, String dir, String game);
 
     private static final int REQ_SYNC_TREE = 1001;
     private static final int REQ_DRIVE_TREE = 1002;
@@ -139,6 +140,11 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     private static final String PREF_FRESH_PENDING = "fresh_pending";
     /** The RepriseOS toggle: iPod Classic boots RepriseOS (on) or the stock firmware (off). */
     private static final String PREF_REPRISEOS = "repriseos";
+    private static final String PREF_EXPOSE_FULL_FW = "play_expose_full_fw";
+    private static final String PREF_LAST_PLAY_GAME = "play_last_game";
+    private int gamingSeq;
+    private boolean rewindOn;
+    private boolean playGameRunning;
     /** True when this APK carries the store-flavour marker (no RepriseOS toggle). */
     private boolean storeFlavour;
     private boolean playFlavour;
@@ -924,7 +930,17 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         if (VpodSystems.playShelfOffered(playFlavour)) {
             items.add("vPod Play — Games");
             actions.add(this::showPlayHome);
+            final boolean expose = prefs.getBoolean(PREF_EXPOSE_FULL_FW, false);
+            items.add("Expose Full Firmware: " + (expose ? "ON -> OFF" : "OFF -> ON"));
+            actions.add(() -> {
+                boolean next = !expose;
+                prefs.edit().putBoolean(PREF_EXPOSE_FULL_FW, next).apply();
+                if (view != null) view.setGameVeiled(!next && !playGameRunning);
+            });
         }
+
+        items.add("Gaming Extras…");
+        actions.add(this::showGamingExtrasMenu);
 
         items.add("Sync Phone Calendar");
         actions.add(this::syncPhoneCalendar);
@@ -932,8 +948,13 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         items.add("Import Calendar (.ics)…");
         actions.add(this::pickCalendarFile);
 
-        items.add("Restart vPod");
-        actions.add(this::restart);
+        if (playFlavour) {
+            items.add("Change game");
+            actions.add(this::showPlayHome);
+        } else {
+            items.add("Restart vPod");
+            actions.add(this::restart);
+        }
 
         // The shared Get More contract: the RepriseOS guest is selected. Plain
         // store builds never offer the catalog; vPod Play store offers the
@@ -1353,6 +1374,7 @@ public class MainActivity extends Activity implements VpodView.EventListener {
                     if (local.isFile()) osos = local;
                 }
                 File assemble = new File(getApplicationInfo().nativeLibraryDir, "libvpodassemble.so");
+                try { DriveSetup.backupRockboxForks(driveFolder); } catch (Exception ignored) { }
                 runOnUiThread(() -> showInstallProgress("RepriseOS"));
                 res = VpodRepriseUpdater.update(driveFolder, bodyDir, current, osos, assemble,
                         getCacheDir(), new VpodInstallProgress.Tracker((phase, pct, done, total, eta) ->
@@ -1609,6 +1631,7 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         }
         try {
             VpodPlay.stageRequest(driveFolder, id);
+            prefs.edit().putString(PREF_LAST_PLAY_GAME, id).commit();
             closePlayHome();
             Toast.makeText(this, "Starting " + name + "…", Toast.LENGTH_SHORT).show();
             restart();
@@ -2097,6 +2120,80 @@ public class MainActivity extends Activity implements VpodView.EventListener {
     private long lastGuestClickMs;
 
     /** Guest piezo clicker pulse: (hz << 16) | duration_ms. No host-invented ticks. */
+    private boolean gamingExtrasEnabled() {
+        return VpodGamingExtras.isEnabled(
+                prefs.contains(VpodGamingExtras.PREF_KEY),
+                prefs.getBoolean(VpodGamingExtras.PREF_KEY, false),
+                playFlavour);
+    }
+
+    private void sendGaming(String verb, String arg) {
+        try {
+            File tmp = new File(getFilesDir(), "run");
+            gamingSeq = VpodGamingExtras.send(tmp, gamingSeq, verb, arg);
+        } catch (Exception e) {
+            Toast.makeText(this, "Gaming Extras command failed: " + e.getMessage(),
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showGamingExtrasMenu() {
+        final boolean enabled = gamingExtrasEnabled();
+        final List<String> items = new ArrayList<>();
+        final List<Runnable> actions = new ArrayList<>();
+        items.add("Gaming Extras: " + (enabled ? "ON -> OFF" : "OFF -> ON"));
+        actions.add(() -> {
+            prefs.edit().putBoolean(VpodGamingExtras.PREF_KEY, !enabled).commit();
+            restart();
+        });
+        if (enabled) {
+            VpodGamingExtras.State st = VpodGamingExtras.readState(new File(getFilesDir(), "run"));
+            final boolean paused = st != null && st.paused;
+            items.add(paused ? "Resume" : "Pause");
+            actions.add(() -> sendGaming(paused ? "resume" : "pause", ""));
+            items.add("Rewind: " + (rewindOn ? "ON -> OFF" : "OFF -> ON"));
+            actions.add(() -> {
+                rewindOn = !rewindOn;
+                sendGaming("rewind", rewindOn ? "on" : "off");
+            });
+            items.add("Step Back");
+            actions.add(() -> sendGaming("rewind", "back"));
+            items.add("Step Forward");
+            actions.add(() -> sendGaming("rewind", "fwd"));
+            items.add("Quick Save");
+            actions.add(() -> sendGaming("save", "quick"));
+            items.add("Quick Load");
+            actions.add(() -> sendGaming("load", "quick"));
+            for (int i = 1; i <= 3; i++) {
+                final String slot = "slot" + i;
+                items.add("Save Slot " + i);
+                actions.add(() -> sendGaming("save", slot));
+                items.add("Load Slot " + i);
+                actions.add(() -> sendGaming("load", slot));
+            }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Gaming Extras")
+                .setItems(items.toArray(new String[0]), (d, which) -> actions.get(which).run())
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    @Override
+    public void onGameLife(boolean running) {
+        if (!playFlavour) return;
+        boolean wasRunning = playGameRunning;
+        playGameRunning = running;
+        boolean expose = prefs.getBoolean(PREF_EXPOSE_FULL_FW, false);
+        if (view != null) view.setGameVeiled(!running && !expose);
+        if (wasRunning && !running && !expose) showPlayHome();
+    }
+
+    @Override
+    public void onClickerState(boolean on) {
+        if (view != null) view.setClickerOn(on);
+    }
+
     @Override
     public void onGuestClick(int value) {
         long now = SystemClock.uptimeMillis();
@@ -2266,6 +2363,18 @@ public class MainActivity extends Activity implements VpodView.EventListener {
         if (first) savesInBackground = "reprise.bin".equals(body.getName());
         Thread t = new Thread(() -> {
             if (first && useFolder) prepareDrive(bodyFile);
+            rewindOn = false;
+            playGameRunning = false;
+            if (playFlavour && view != null) {
+                final boolean expose = prefs.getBoolean(PREF_EXPOSE_FULL_FW, false);
+                runOnUiThread(() -> view.setGameVeiled(!expose));
+            }
+            boolean gxOn = gamingExtrasEnabled();
+            String gxGame = playFlavour
+                    ? prefs.getString(PREF_LAST_PLAY_GAME, "classic")
+                    : bodyName;
+            File gxDir = new File(getFilesDir(), "GamingStates");
+            nativeSetGamingExtras(gxOn, gxDir.getAbsolutePath(), gxGame);
             boolean ok = nativeStart(bodyPath, diskPath, fwPath, tmpPath, logPath, mode);
             if (!ok) {
                 runOnUiThread(() -> {

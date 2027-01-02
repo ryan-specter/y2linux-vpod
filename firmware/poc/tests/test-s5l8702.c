@@ -4108,6 +4108,33 @@ int main(void) {
         send_battery_frame("%100u");
         (void)pmu_i2c_read(0x4bu);
         (void)pmu_i2c_read(0x04u);
+        /* DMAC0 ch6: RAM-to-RAM memcpy fast path (non-overlapping) and
+         * overlapping fallback preserving forward word-loop order. */
+        const uint32_t dsrc = 0x08030000u, ddst = 0x08031000u;
+        const uint32_t mbase = 0x38200000u + 0x100u + 6u * 0x20u;
+        const uint32_t mctl = 8u | (2u << 18) | (2u << 21) | (1u << 26) | (1u << 27);
+        for (uint32_t i = 0; i < 8; i++)
+            s5l8702_mem_write(dsrc + i * 4u, 4, 0x10000000u + i);
+        s5l8702_mem_write(mbase + 0x00u, 4, dsrc);
+        s5l8702_mem_write(mbase + 0x04u, 4, ddst);
+        s5l8702_mem_write(mbase + 0x08u, 4, 0u);
+        s5l8702_mem_write(mbase + 0x0cu, 4, mctl);
+        s5l8702_mem_write(mbase + 0x10u, 4, 1u);
+        for (uint32_t i = 0; i < 8; i++) {
+            uint32_t v = 0;
+            s5l8702_mem_read(ddst + i * 4u, 4, &v);
+            assert(v == 0x10000000u + i);
+        }
+        s5l8702_mem_write(mbase + 0x00u, 4, dsrc);
+        s5l8702_mem_write(mbase + 0x04u, 4, dsrc + 4u);
+        s5l8702_mem_write(mbase + 0x08u, 4, 0u);
+        s5l8702_mem_write(mbase + 0x0cu, 4, mctl);
+        s5l8702_mem_write(mbase + 0x10u, 4, 1u);
+        for (uint32_t i = 1; i < 9; i++) {
+            uint32_t v = 0;
+            s5l8702_mem_read(dsrc + i * 4u, 4, &v);
+            assert(v == 0x10000000u);
+        }
     }
 
     test_hold_gating();

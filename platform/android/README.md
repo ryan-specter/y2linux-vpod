@@ -97,7 +97,30 @@ manual install: it opens the same local file picker for a zip or `.ipg` game
 bundle without loading the online catalog, so it works offline. In plain Store
 builds (`VPOD_STORE_BUILD=1` without `VPOD_PLAY=1`, packed `store.flavour`
 marker) the online **Get More…** entry is hidden while **Install from File…**
-stays; store-play keeps the RepriseOS homebrew catalog. **Update RepriseOS
+stays; store-play keeps the RepriseOS homebrew catalog. Single-level nested
+game `.zip` containers (ignoring `__MACOSX`) are unwrapped automatically so
+games always land under `Reprise/Games/<id>/Manifest.plist`.
+
+## Gaming Extras, Play lifecycle, clicker gate, and fork backups
+
+- **Gaming Extras** (`VpodGamingExtras.java`, `nativeSetGamingExtras` in
+  `jni/vpod_jni.c`): save states (Quick Save/Load, Slots 1 to 3), pause/resume,
+  and rewind (`VPOD_REWIND_INTERVAL_MS=1000`, `VPOD_REWIND_MB=48`). Defaults
+  **on** in the Play flavour and **off** in regular vPod; sends atomic `gx.cmd`
+  and reads `gx.state`.
+- **vPod Play lifecycle** (`EVENT_GAME_LIFE` kind 7): veils the guest LCD
+  until a game window is active (unless **Expose Full Firmware** is toggled
+  on), auto-returns to the shelf when the game exits, relabels **Restart vPod**
+  to **Change game**, and seeds exact 6-byte `usb-debug` settings (`0003` on,
+  `0002` off) from `VpodPlay.stageRequest`.
+- **Clicker gate** (`EVENT_CLICKER` kind 8): suppresses ring scroll and lifts
+  latched ring touches while the guest piezo clicker is off; buttons keep
+  working and haptics fire strictly from guest piezo pulses.
+- **Rockbox fork backups**: `DriveSetup.backupRockboxForks` copies `.rockbox`,
+  `.podbox`, and `.rockpod` to `<drive>/.vpod-store/backups/<UTC stamp>/` with
+  `backup.json` before `startFresh`, `applyCatalog`, and RepriseOS updates.
+
+**Update RepriseOS
 extensions…** is direct-build only, staging every installed extension whose
 catalog copy is
 newer in one go and offers the restart. Catalog rows show **[Update

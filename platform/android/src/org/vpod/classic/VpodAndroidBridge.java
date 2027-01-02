@@ -700,7 +700,11 @@ public final class VpodAndroidBridge {
     public static LocalBundle inspectLocalGame(File file) throws IOException {
         if (file == null || !file.isFile()) throw new IOException("File not found.");
         if (file.length() > MAX_ZIP) throw new IOException("That file is larger than 128 MB.");
-        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(file)) {
+        File unwrapDir = new File(file.getParentFile() != null ? file.getParentFile() : new File("."),
+                ".vpod-unwrap-" + System.nanoTime());
+        File payloadFile = DriveSetup.unwrapNestedZipIfNeeded(file, unwrapDir);
+        boolean unwrapped = !payloadFile.equals(file);
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(payloadFile)) {
             int count = 0;
             long expanded = 0;
             java.util.Map<String, Long> files = new java.util.LinkedHashMap<>();
@@ -825,6 +829,11 @@ public final class VpodAndroidBridge {
                     version == null || version.isEmpty() ? "1.0" : version);
         } catch (java.util.zip.ZipException e) {
             throw new IOException("That file is not a zip or .ipg game bundle.");
+        } finally {
+            if (unwrapped) {
+                payloadFile.delete();
+                unwrapDir.delete();
+            }
         }
     }
 
@@ -833,15 +842,23 @@ public final class VpodAndroidBridge {
         LocalBundle bundle = inspectLocalGame(file);
         File pending = DriveSetup.pending(drive);
         if (!pending.isDirectory() && !pending.mkdirs()) throw new IOException("Cannot create " + pending);
+        File unwrapDir = new File(pending, ".unwrap-" + System.nanoTime());
+        File source = DriveSetup.unwrapNestedZipIfNeeded(file, unwrapDir);
+        boolean unwrapped = !source.equals(file);
         File dst = new File(pending, bundle.id + "." + bundle.kind + ".zip");
         File part = new File(pending, dst.getName() + ".part");
-        try (InputStream in = new FileInputStream(file); FileOutputStream out = new FileOutputStream(part)) {
+        try (InputStream in = new FileInputStream(source); FileOutputStream out = new FileOutputStream(part)) {
             byte[] buf = new byte[32768];
             int n;
             while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
         } catch (IOException e) {
             part.delete();
             throw new IOException("Could not read that file.");
+        } finally {
+            if (unwrapped) {
+                source.delete();
+                unwrapDir.delete();
+            }
         }
         if (dst.exists()) dst.delete();
         if (!part.renameTo(dst)) { part.delete(); throw new IOException("Cannot write " + dst); }

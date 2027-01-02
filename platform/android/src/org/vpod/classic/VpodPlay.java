@@ -36,6 +36,7 @@ final class VpodPlay {
     static final String LAUNCHER_ID = "play-launcher";
     static final String REQUEST_PATH = "Reprise/Data/Extensions/play-launcher/request";
     static final String STATUS_PATH = "Reprise/Data/Extensions/play-launcher/status";
+    static final String USB_DEBUG_DIR = "Reprise/Data/Extensions/usb-debug/.settings";
     private static final int MAX_TEXT = 2 * 1024 * 1024;
 
     static final class Game {
@@ -94,7 +95,7 @@ final class VpodPlay {
                     meta.get("ldes"), meta.get("\u00A9des"), meta.get("description"), "");
             if (description.isEmpty()) {
                 description = publisher.isEmpty()
-                        ? "Click-wheel game on your iPod."
+                        ? "Click-wheel game."
                         : "Click-wheel game by " + publisher
                         + (released.isEmpty() ? "." : " (" + released + ").");
             }
@@ -120,6 +121,23 @@ final class VpodPlay {
         return true;
     }
 
+    /** Seed exact 6-byte usb-debug settings so Play boots with USB debug on. */
+    static void seedUsbDebug(File drive) throws IOException {
+        if (drive == null) return;
+        File dir = new File(drive, USB_DEBUG_DIR);
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            throw new IOException("Cannot create usb-debug settings folder.");
+        }
+        byte[] on = new byte[] { 0x01, 0x04, 0x01, 0x00, 0x00, 0x00 };
+        byte[] off = new byte[] { 0x01, 0x04, 0x00, 0x00, 0x00, 0x00 };
+        try (FileOutputStream out = new FileOutputStream(new File(dir, "0003"))) {
+            out.write(on);
+        }
+        try (FileOutputStream out = new FileOutputStream(new File(dir, "0002"))) {
+            out.write(off);
+        }
+    }
+
     /** Stage the launch request the play-launcher extension consumes at boot. */
     static void stageRequest(File drive, String id) throws IOException {
         if (drive == null) throw new IOException("The vPod drive is not ready.");
@@ -133,6 +151,7 @@ final class VpodPlay {
             out.write(bytes);
         }
         new File(drive, STATUS_PATH).delete();
+        seedUsbDebug(drive);
     }
 
     static void clearRequest(File drive) {

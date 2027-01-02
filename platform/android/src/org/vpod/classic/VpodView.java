@@ -47,6 +47,10 @@ public class VpodView extends View {
         void onGuestClick(int value);
         /** The guest asked the host to finish its staged installs (op 33). */
         void onGuestInstallRequest();
+        /** Game window lifecycle (FRAMEOUT_EVENT_GAME_LIFE, kind 7). */
+        default void onGameLife(boolean running) {}
+        /** Guest piezo clicker state (FRAMEOUT_EVENT_CLICKER, kind 8). */
+        default void onClickerState(boolean on) {}
     }
 
     private static final int PANEL_W = 320;
@@ -59,6 +63,8 @@ public class VpodView extends View {
     private static final int EVENT_AUDIO_RATE = 5;
     /** The guest asked the host to apply staged installs and restart (op 33). */
     private static final int EVENT_GAME = 6;
+    private static final int EVENT_GAME_LIFE = 7;
+    private static final int EVENT_CLICKER = 8;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint screenPaint = new Paint();
@@ -74,6 +80,8 @@ public class VpodView extends View {
 
     private boolean night = false;
     private boolean holdOn = false;
+    private volatile boolean clickerOn = true;
+    private boolean gameVeiled = false;
     private boolean legacy240p = false;
     private boolean phoneHost = false;
     private boolean portraitFascia = false;
@@ -214,6 +222,21 @@ public class VpodView extends View {
         invalidate();
     }
 
+    public void setClickerOn(boolean on) {
+        clickerOn = on;
+        if (!on && lastSentWheelPos >= 0) {
+            MainActivity.nativeWheelLift();
+            cancelLandSweep();
+            lastSentWheelPos = -1;
+        }
+    }
+
+    public void setGameVeiled(boolean veiled) {
+        if (gameVeiled == veiled) return;
+        gameVeiled = veiled;
+        invalidate();
+    }
+
     /** Double-buffered RGB565 decode into reusable bitmaps; no per-frame Bitmap allocation. */
     public void startReader(final String fifoPath) {
         running = true;
@@ -241,6 +264,13 @@ public class VpodView extends View {
                             else if (kind == EVENT_VOLUME) main.post(() -> l.onVolume(val));
                             else if (kind == EVENT_BACKLIGHT) main.post(() -> l.onBacklight(val));
                             else if (kind == EVENT_GAME) main.post(l::onGuestInstallRequest);
+                            else if (kind == EVENT_GAME_LIFE) {
+                                final boolean up = val != 0;
+                                main.post(() -> l.onGameLife(up));
+                            } else if (kind == EVENT_CLICKER) {
+                                final boolean on = val != 0;
+                                main.post(() -> l.onClickerState(on));
+                            }
                         }
                         continue;
                     }
@@ -440,7 +470,7 @@ public class VpodView extends View {
     }
 
     private void drawGuestPanel(Canvas canvas) {
-        if (hasFrame && bitmap != null && !bitmap.isRecycled() && !screenRect.isEmpty()) {
+        if (!gameVeiled && hasFrame && bitmap != null && !bitmap.isRecycled() && !screenRect.isEmpty()) {
             canvas.drawBitmap(bitmap, null, screenRect, screenPaint);
         } else if (!screenRect.isEmpty()) {
             paint.setShader(null);
@@ -706,6 +736,7 @@ public class VpodView extends View {
     }
 
     private void emitPhaseWheelPos() {
+        if (!clickerOn) return;
         float phaseDeg = freeScroll ? wheel.phaseDeg() : virtualPhaseDeg;
         int pos = Math.round(phaseDeg / 3f) % 120;
         if (pos < 0) pos += 120;
@@ -856,7 +887,7 @@ public class VpodView extends View {
                     toggleHold();
                     return true;
                 }
-                if (holdOn) return true;
+                if (holdOn || !clickerOn) return true;
 
                 downX = x; downY = y;
                 prevTouchX = x; prevTouchY = y;
@@ -1130,7 +1161,7 @@ public class VpodView extends View {
                 | InputDevice.SOURCE_CLASS_POINTER)) != 0;
         if (scrollSrc && (e.getActionMasked() == MotionEvent.ACTION_SCROLL
                 || e.getActionMasked() == MotionEvent.ACTION_MOVE)) {
-            if (holdOn) return true;
+            if (holdOn || !clickerOn) return true;
             float v = e.getAxisValue(MotionEvent.AXIS_VSCROLL);
             float h = e.getAxisValue(MotionEvent.AXIS_HSCROLL);
             if (v == 0f && h == 0f) {

@@ -266,18 +266,71 @@ final class DriveSetup {
      * Returns the number of items removed. Only call while no guest is
      * running: the guest owns the drive.
      */
+    /** Back up .rockbox, .podbox, and .rockpod inside
+     * <drive>/.vpod-store/backups/<UTC stamp>/ with backup.json.
+     * Returns the created directory, or null if no fork folder existed. */
+    static File backupRockboxForks(File drive) throws IOException {
+        if (drive == null || !drive.isDirectory()) return null;
+        String[] candidates = { ".rockbox", ".podbox", ".rockpod" };
+        List<String> forks = new ArrayList<>();
+        for (String name : candidates) {
+            File f = new File(drive, name);
+            if (f.isDirectory() && !isLink(f)) forks.add(name);
+        }
+        if (forks.isEmpty()) return null;
+        java.text.SimpleDateFormat fmt =
+                new java.text.SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'", java.util.Locale.ROOT);
+        fmt.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        String stamp = fmt.format(new java.util.Date());
+        File root = new File(storeDir(drive), "backups");
+        File dest = new File(root, stamp);
+        int suffix = 1;
+        while (dest.exists()) {
+            dest = new File(root, stamp + "-" + suffix);
+            suffix++;
+        }
+        if (!dest.mkdirs()) throw new IOException("Cannot create " + dest);
+        int totalFiles = 0;
+        StringBuilder forkArr = new StringBuilder("[");
+        for (int i = 0; i < forks.size(); i++) {
+            String fork = forks.get(i);
+            if (i > 0) forkArr.append(",");
+            forkArr.append("\"").append(fork).append("\"");
+            File target = new File(dest, fork);
+            copyTree(new File(drive, fork), target);
+            totalFiles += countFilesOnly(target);
+        }
+        forkArr.append("]");
+        String json = "{\"files\":" + totalFiles + ",\"fork\":" + forkArr
+                + ",\"timestamp\":\"" + stamp + "\"}\n";
+        copy(new ByteArrayInputStream(json.getBytes(UTF8)), new File(dest, "backup.json"));
+        return dest;
+    }
+
+    private static int countFilesOnly(File f) {
+        if (f.isFile()) return 1;
+        File[] children = f.listFiles();
+        if (children == null) return 0;
+        int n = 0;
+        for (File c : children) n += countFilesOnly(c);
+        return n;
+    }
+
     static int startFresh(File drive, boolean appOwned) throws IOException {
         if (isLink(drive)) throw new IOException("Refusing a linked drive");
+        boolean hadBackup = backupRockboxForks(drive) != null;
+        File backups = new File(storeDir(drive), "backups");
         if (isRootStore(drive)) {
             // The chosen folder is the drive: empty its contents except the
-            // store marker, then remove vPod metadata from .vpod-store.
+            // store marker and fork backups, then remove vPod metadata.
             File[] files = drive.listFiles();
             if (files == null) throw new IOException("Cannot read " + drive);
             File store = storeDir(drive);
             File[] meta = store.listFiles();
             for (File f : files) if (!f.equals(store)) assertNoLinks(f);
             if (meta != null) for (File f : meta) {
-                if (!f.getName().equals("vpod-owned")) assertNoLinks(f);
+                String nm = f.getName();
+                if (!nm.equals("vpod-owned") && !nm.equals("backups")) assertNoLinks(f);
             }
             int n = 0;
             for (File f : files) {
@@ -286,7 +339,8 @@ final class DriveSetup {
                 deleteTree(f);
             }
             if (meta != null) for (File f : meta) {
-                if (f.getName().equals("vpod-owned")) continue;
+                String nm = f.getName();
+                if (nm.equals("vpod-owned") || nm.equals("backups")) continue;
                 n += f.isDirectory() ? countTree(f) : 1;
                 deleteTree(f);
             }
@@ -294,9 +348,22 @@ final class DriveSetup {
         }
         File[] files = drive.listFiles();
         if (files == null) throw new IOException("Cannot read " + drive);
-        for (File f : files) assertNoLinks(f);
+        File store = storeDir(drive);
+        for (File f : files) {
+            if (hadBackup && f.equals(store)) continue;
+            assertNoLinks(f);
+        }
         int n = 0;
         for (File f : files) {
+            if (f.equals(store) && (hadBackup || backups.isDirectory())) {
+                File[] meta = store.listFiles();
+                if (meta != null) for (File m : meta) {
+                    if (m.getName().equals("backups")) continue;
+                    n += m.isDirectory() ? countTree(m) : 1;
+                    deleteTree(m);
+                }
+                continue;
+            }
             n += f.isDirectory() ? countTree(f) : 1;
             deleteTree(f);
         }
@@ -632,12 +699,68 @@ final class DriveSetup {
         }
     }
 
+    private static final long MAX_NESTED_ZIP = 128L << 20;
+
+    /** If zip has no Manifest.plist and contains exactly one non-__MACOSX
+     * nested .zip entry within the size cap, extract it to workDir and return
+     * that inner zip; otherwise return zip unchanged. */
+    static File unwrapNestedZipIfNeeded(File zip, File workDir) throws IOException {
+        if (zip == null || !zip.isFile() || zip.length() > MAX_NESTED_ZIP) return zip;
+        boolean hasManifest = false;
+        java.util.zip.ZipEntry nestedEntry = null;
+        int nestedCount = 0;
+        try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(zip)) {
+            java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                java.util.zip.ZipEntry e = en.nextElement();
+                if (e.isDirectory()) continue;
+                String rel = e.getName().replace('\\', '/');
+                if (rel.startsWith("/") || rel.contains("..") || rel.matches("^[A-Za-z]:.*")) continue;
+                String[] parts = rel.split("/");
+                boolean macMeta = false;
+                for (String p : parts) if ("__MACOSX".equals(p)) { macMeta = true; break; }
+                if (macMeta) continue;
+                String base = parts[parts.length - 1].toLowerCase(java.util.Locale.ROOT);
+                if ("manifest.plist".equals(base)) { hasManifest = true; break; }
+                if (base.endsWith(".zip") && e.getSize() <= MAX_NESTED_ZIP) {
+                    nestedEntry = e;
+                    nestedCount++;
+                }
+            }
+            if (!hasManifest && nestedCount == 1 && nestedEntry != null) {
+                if (!workDir.isDirectory() && !workDir.mkdirs()) {
+                    throw new IOException("Cannot create " + workDir);
+                }
+                File inner = new File(workDir, ".nested.zip");
+                long copied = 0;
+                try (InputStream in = zf.getInputStream(nestedEntry);
+                     OutputStream out = new FileOutputStream(inner)) {
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        copied += n;
+                        if (copied > MAX_NESTED_ZIP) {
+                            inner.delete();
+                            throw new IOException("Nested game zip is larger than 128 MB.");
+                        }
+                        out.write(buf, 0, n);
+                    }
+                }
+                return inner;
+            }
+        } catch (java.util.zip.ZipException ignored) {
+            return zip;
+        }
+        return zip;
+    }
+
     /** Install a Click-wheel game zip into Reprise/Games/<id>. */
     private static void installClickwheel(File drive, String id, File zip) throws IOException {
         File work = new File(pending(drive), ".extract-" + id);
         rm(work);
         try {
-            unzip(zip, work);
+            File payload = unwrapNestedZipIfNeeded(zip, work);
+            unzip(payload, work);
             List<File> manifests = new ArrayList<>();
             collectManifests(work, manifests);
             if (manifests.isEmpty())
@@ -661,7 +784,8 @@ final class DriveSetup {
         File work = new File(pending(drive), ".extract-" + id);
         rm(work);
         try {
-            unzip(zip, work);
+            File payload = unwrapNestedZipIfNeeded(zip, work);
+            unzip(payload, work);
             List<File> manifests = new ArrayList<>();
             collectManifests(work, manifests);
             boolean done = false;
@@ -777,6 +901,7 @@ final class DriveSetup {
         File[] waiting = pending.listFiles();
         if (waiting == null) return;
         Arrays.sort(waiting);
+        try { backupRockboxForks(drive); } catch (IOException ignored) { }
         IOException first = null;
         for (File f : waiting) {
             if (!f.isFile()) continue;

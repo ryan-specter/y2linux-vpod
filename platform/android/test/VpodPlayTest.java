@@ -85,6 +85,12 @@ public final class VpodPlayTest {
         check(req.isFile(), "play request staged");
         String text = new String(java.nio.file.Files.readAllBytes(req.toPath()), StandardCharsets.UTF_8);
         check(text.equals("14020\n"), "request holds game id");
+        byte[] udOn = java.nio.file.Files.readAllBytes(new File(drive, VpodPlay.USB_DEBUG_DIR + "/0003").toPath());
+        byte[] udOff = java.nio.file.Files.readAllBytes(new File(drive, VpodPlay.USB_DEBUG_DIR + "/0002").toPath());
+        check(java.util.Arrays.equals(udOn, new byte[] { 0x01, 0x04, 0x01, 0x00, 0x00, 0x00 }),
+                "usb-debug 0003 exact 6 bytes");
+        check(java.util.Arrays.equals(udOff, new byte[] { 0x01, 0x04, 0x00, 0x00, 0x00, 0x00 }),
+                "usb-debug 0002 exact 6 bytes");
         boolean rejected = false;
         try { VpodPlay.stageRequest(drive, "../escape"); } catch (Exception e) { rejected = true; }
         check(rejected, "unsafe game id refused");
@@ -101,7 +107,7 @@ public final class VpodPlayTest {
         VpodPlay.Game demo = null;
         for (VpodPlay.Game item : games) if (item.id.equals("demo")) demo = item;
         check(demo != null && demo.name.equals("Demo") && demo.version.equals("2.0")
-                && demo.description.contains("Click-wheel game"), "plain game fallback");
+                && demo.description.equals("Click-wheel game."), "plain game fallback clean");
 
         if (fails > 0) System.exit(1);
         System.out.println("PASS vpod-play");
