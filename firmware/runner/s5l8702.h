@@ -207,6 +207,20 @@ int s5l8702_hold_on(void);
  * helper to resync, both in the background. */
 int s5l8702_clock_from_write_buffer(const uint8_t payload[12]);
 
+/* ---- Gaming Extras: machine state capture (docs/GAMING-EXTRAS.md) ----
+ * The Classic machine's registers, timers, PMU/codec, clickwheel, LCD/DISP,
+ * DMAC/I2S and the guest's decoder tables, without DRAM and IRAM (the caller
+ * copies those, page by page for rewind). s5l8702_state_load() puts the
+ * restored registers back, invalidates translated code and makes the next
+ * frame poll present the restored picture. Returns 0 on success. */
+size_t s5l8702_state_size(void);
+int    s5l8702_state_save(void *buf, size_t n);
+int    s5l8702_state_load(const void *buf, size_t n);
+uint8_t *s5l8702_dram_ptr(void);
+size_t   s5l8702_dram_len(void);
+uint8_t *s5l8702_iram_ptr(void);
+size_t   s5l8702_iram_len(void);
+
 /* Save the host clock to the hardware RTC (hwclock -w -u) and ask the network
  * time helper to resync ntpd. Both double-fork, so the caller never waits on
  * the child and no descriptor leaks into the daemon. Shared by the PMU clock

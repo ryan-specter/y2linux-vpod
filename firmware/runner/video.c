@@ -87,7 +87,39 @@ static int g_start_hint_ms;         /* where to start a decoder begun late */
 static int g_host_pts_ms = -1;      /* PTS of the last frame put on the plane */
 static int g_started_pts_ms;       /* PTS the current helper was started at */
 static int g_hold_frame;            /* a frame in g_in is waiting for the audio clock */
-static long long g_av_lag_ms = 180; /* decoder-to-speaker lag compensated in sync */
+static long long g_av_lag_ms = 180; /* host output latency: PCM written to the host to speaker (VPOD_AV_LAG_MS) */
+/* The guest's sound clock. The retail player decodes AAC frames into a
+ * look-ahead queue (~28 frames measured on the Classic player), so the
+ * decode position runs ~0.5 s ahead of the sound. Counting decoded frames
+ * against frames the guest played out puts the picture on the speaker. */
+static int g_match_pending;          /* video_note_aac matched; its decode follows */
+static int g_match_pts;              /* PTS of the AAC frame being decoded */
+static int g_match_rate;             /* its sample rate in Hz */
+static int g_audio_end_ms;           /* end PTS of the newest decoded movie frame */
+static long long g_decoded_frames;   /* movie PCM frames decoded by the guest DSP */
+static long long g_out_frames;       /* movie PCM frames the guest played out */
+static int g_out_ms;                 /* film time of the audio leaving the guest now */
+static long long g_out_at;           /* host time of that output event */
+static int g_out_step_ms;            /* duration of one output item */
+static int g_out_valid;              /* the output clock is running */
+static int g_out_anchored;           /* the output clock is on a matched decoded frame */
+static unsigned g_out_misses;        /* output items seen before the first anchor */
+/* Signatures of the newest decoded movie frames, so the first output item
+ * that really carries one anchors the clock: the retail player's I2S output
+ * starts with a few silent pre-roll items before the decoded frames reach
+ * it, and the count alone cannot tell them apart from the film's start. */
+#define DEC_RING 64
+#define DEC_SIG_BYTES 512u
+static struct dec_slot {
+    uint64_t hash;
+    int pts;
+    long long cum;
+    int silent;
+    int valid;
+} g_dec[DEC_RING];
+static unsigned g_dec_n;
+#define AV_LEAD_MS 20                /* picture leads its sound by half a frame */
+#define AV_ANCHOR_MISSES 60u         /* ~1.3 s of output before the count fallback */
 static unsigned g_aac_jobs, g_aac_matched;
 
 /* Host tests link video.c without the S5L composer; the real symbol is in
@@ -474,6 +506,113 @@ static int mp4_lookup(const uint8_t *data, uint32_t len, int hint, int *pts, int
     return 0;
 }
 
+/* Film time of the sound at the guest's audio output now, or -1 while the
+ * guest's audio clock is not known yet. Before the first decoded frame
+ * reaches the output (the guest's silent pre-roll) the film is at its start,
+ * 0: the picture holds there until the sound does. */
+static long long audio_out_now_ms(long long now) {
+    if (g_out_valid) {
+        long long adv = now - g_out_at;
+        if (adv < 0) adv = 0;
+        if (g_out_step_ms > 0 && adv > g_out_step_ms) adv = g_out_step_ms;
+        return (long long)g_out_ms + adv;
+    }
+    if (g_audio_pts_valid && g_match_rate && g_decoded_frames > 0) return 0;
+    return -1;
+}
+
+/* FNV-1a over the first DEC_SIG_BYTES of a PCM item, and whether any of
+ * those bytes is non-zero (the player's pre-roll is digital silence). */
+static uint64_t pcm_sig(const void *pcm, unsigned frames, int *silent) {
+    const uint8_t *p = pcm;
+    size_t total = (size_t)frames * 4u;
+    size_t n = total > DEC_SIG_BYTES ? DEC_SIG_BYTES : total;
+    uint64_t h = 1469598103934665603ULL;
+    int quiet = 1;
+    for (size_t i = 0; i < total; i++)
+        if (p[i]) { quiet = 0; break; }
+    for (size_t i = 0; i < n; i++) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    if (silent) *silent = quiet;
+    return h;
+}
+
+void video_note_decoded(unsigned frames, const void *pcm) {
+    if (!g_match_pending) return;
+    g_match_pending = 0;
+    if (!frames || !g_match_rate) return;
+    g_decoded_frames += frames;
+    g_audio_end_ms = g_match_pts + (int)((long long)frames * 1000 / g_match_rate);
+    if (pcm) {
+        struct dec_slot *s = &g_dec[g_dec_n % DEC_RING];
+        s->hash = pcm_sig(pcm, frames, &s->silent);
+        s->pts = g_match_pts;
+        s->cum = g_decoded_frames;
+        s->valid = 1;
+        g_dec_n++;
+    }
+}
+
+/* The guest's I2S/DMA output is playing `frames` stereo frames at `rate` Hz.
+ * The first item that matches a non-silent decoded movie frame anchors the
+ * clock at that frame's film time; after that the clock follows the decoded
+ * stream less the frames still buffered ahead of the output. */
+void video_note_audio_out(const void *pcm, unsigned frames, unsigned rate) {
+    if (!frames || !g_audio_pts_valid || !g_match_rate) return;
+    if (rate < 8000 || rate > 96000 || (int)rate != g_match_rate) return;
+    if (g_decoded_frames <= 0) return;
+    long long now = now_ms();
+    if (!g_out_anchored && pcm) {
+        int silent = 1;
+        uint64_t h = pcm_sig(pcm, frames, &silent);
+        if (!silent) {
+            for (unsigned k = 0; k < g_dec_n && k < DEC_RING; k++) {
+                const struct dec_slot *s = &g_dec[(g_dec_n - 1 - k) % DEC_RING];
+                if (!s->valid || s->silent || s->hash != h) continue;
+                g_out_ms = s->pts;
+                g_out_at = now;
+                g_out_step_ms = (int)((long long)frames * 1000 / g_match_rate);
+                g_out_frames = s->cum;
+                g_out_valid = 1;
+                g_out_anchored = 1;
+                return;
+            }
+        }
+        if (!g_out_valid) {
+            if (++g_out_misses < AV_ANCHOR_MISSES) return;
+            /* Content never matched (a guest that scales or mixes its own
+             * PCM): fall back to the decoded-less-played count. */
+        }
+    }
+    long long buffered = g_decoded_frames - g_out_frames;
+    long long ms = (long long)g_audio_end_ms - buffered * 1000 / g_match_rate;
+    if (ms < 0) ms = 0;
+    g_out_ms = (int)ms;
+    g_out_at = now;
+    g_out_step_ms = (int)((long long)frames * 1000 / g_match_rate);
+    g_out_valid = 1;
+    g_out_frames += frames;
+}
+
+static void sound_clock_reset(void) {
+    g_match_pending = 0;
+    g_match_pts = 0;
+    g_match_rate = 0;
+    g_audio_end_ms = 0;
+    g_decoded_frames = 0;
+    g_out_frames = 0;
+    g_out_ms = 0;
+    g_out_at = 0;
+    g_out_step_ms = 0;
+    g_out_valid = 0;
+    g_out_anchored = 0;
+    g_out_misses = 0;
+    g_dec_n = 0;
+    memset(g_dec, 0, sizeof g_dec);
+}
+
 void video_note_vpu(void) {
     if (!g_idx_valid || !g_idx_rate) return;
     g_audio_rate = g_idx_rate;
@@ -482,6 +621,7 @@ void video_note_vpu(void) {
 
 void video_note_aac(const uint8_t *data, uint32_t len) {
     g_aac_jobs++;
+    g_match_pending = 0;
     int pts, rate = 0;
     int hint = g_audio_pts_valid ? g_last_audio_pts + 22 : -1;
     if (!mp4_lookup(data, len, hint, &pts, &rate)) {
@@ -492,6 +632,9 @@ void video_note_aac(const uint8_t *data, uint32_t len) {
     if (!g_aac_matched)
         fprintf(stderr, "video: audio clock matched first frame at %d ms\n", pts);
     g_aac_matched++;
+    g_match_pending = 1;
+    g_match_pts = pts;
+    g_match_rate = rate >= 8000 && rate <= 96000 ? rate : (g_audio_rate ? g_audio_rate : 48000);
     long long now = now_ms();
     /* Alternate Audio can switch to a track with its own sample rate: keep
      * the output at the rate of the track the guest is actually decoding. */
@@ -512,6 +655,10 @@ void video_note_aac(const uint8_t *data, uint32_t len) {
     }
     if (jump) {
         fprintf(stderr, "video: guest audio jump %d -> %d ms\n", g_last_audio_pts, pts);
+        sound_clock_reset();
+        g_match_pending = 1;
+        g_match_pts = pts;
+        g_match_rate = rate >= 8000 && rate <= 96000 ? rate : (g_audio_rate ? g_audio_rate : 48000);
         if (g_active) g_sync_target_ms = pts;
         else g_start_hint_ms = pts > g_av_lag_ms ? pts - (int)g_av_lag_ms : 0;
     } else if (!g_active) {
@@ -714,6 +861,7 @@ void video_stop(void) {
     g_last_audio_pts = 0;
     g_sync_target_ms = -1;
     g_start_hint_ms = 0;
+    sound_clock_reset();
 }
 
 /* Restart the same file while keeping the panel's host ownership across the
@@ -796,20 +944,30 @@ static int take_frame(void) {
         size_t need = FRAME_HDR + (is_yuv ? (size_t)w * h * 3 / 2 : (size_t)w * h * 2);
         if (g_in_len < need) return 0;
         int pts = (int)rd32(g_in + 12);
-        /* Follow the guest's own AAC clock when an index is available. A
-         * frame that is ahead waits in g_in; a frame far behind is dropped. */
+        /* Follow the guest's own sound clock when an index is available: the
+         * film time of the audio leaving the guest, less the host's output
+         * latency. A frame ahead of the speaker waits in g_in; a frame far
+         * behind is dropped. Before the output clock starts (the guest's
+         * look-ahead queue is still filling) the decoded stream less the
+         * frames buffered ahead of the output gives the same position. */
         if (g_active && g_audio_pts_valid) {
-            long long adv = now_ms() - g_audio_pts_at;
-            if (adv < 0) adv = 0;
-            if (adv > 120) adv = 120;
-            long long audible = (long long)g_audio_pts_ms - g_av_lag_ms + adv;
+            long long now = now_ms();
+            long long out_now = audio_out_now_ms(now);
+            long long audible;
+            if (out_now >= 0) {
+                audible = out_now - g_av_lag_ms;
+            } else {
+                long long adv = now - g_audio_pts_at;
+                if (adv < 0) adv = 0;
+                if (adv > 120) adv = 120;
+                audible = (long long)g_audio_pts_ms - g_av_lag_ms + adv;
+            }
             if (audible < 0) audible = 0;
-            if (pts > audible + 120) {
+            if (pts > audible + AV_LEAD_MS) {
                 static long long hold_log_at;
                 g_hold_frame = 1;
-                /* shortcut: remove after the freeze cause is known */
-                if (now_ms() - hold_log_at >= 1000) {
-                    hold_log_at = now_ms();
+                if (now - hold_log_at >= 1000) {
+                    hold_log_at = now;
                     fprintf(stderr, "video: hold pts %d audible %lld audio %d host %d\n",
                             pts, audible, g_audio_pts_ms, g_host_pts_ms);
                 }
@@ -818,8 +976,8 @@ static int take_frame(void) {
             g_hold_frame = 0;
             if (!g_paused && pts < audible - 400) {
                 static long long drop_log_at;
-                if (now_ms() - drop_log_at >= 1000) {
-                    drop_log_at = now_ms();
+                if (now - drop_log_at >= 1000) {
+                    drop_log_at = now;
                     fprintf(stderr, "video: drop pts %d audible %lld audio %d host %d\n",
                             pts, audible, g_audio_pts_ms, g_host_pts_ms);
                 }
@@ -889,7 +1047,9 @@ static void classic_start(void) {
     }
     int start = g_start_hint_ms;
     if (g_audio_pts_valid) {
-        start = g_audio_pts_ms > g_av_lag_ms ? g_audio_pts_ms - (int)g_av_lag_ms : 0;
+        long long out_now = audio_out_now_ms(now_ms());
+        if (out_now >= 0)
+            start = out_now > g_av_lag_ms ? (int)(out_now - g_av_lag_ms) : 0;
     }
     g_start_hint_ms = 0;
     g_sync_target_ms = -1;
@@ -926,6 +1086,7 @@ void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs) {
                     g_sync_target_ms = -1;
                     g_start_hint_ms = 0;
                     g_plane_lost_at = 0;
+                    sound_clock_reset();
                 }
                 if (changed || !g_idx_valid) {
                     snprintf(g_file, sizeof g_file, "%s", path);
@@ -1082,6 +1243,7 @@ void video_poll(void) {
                 g_last_audio_pts = 0;
                 g_sync_target_ms = -1;
                 g_start_hint_ms = 0;
+                sound_clock_reset();
             }
         }
     }

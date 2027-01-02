@@ -128,6 +128,8 @@ Java_org_vpod_classic_MainActivity_nativeStart(JNIEnv *env, jobject thiz,
     setenv("RUNNER_TMP", tmp_copy, 1);
     setenv("FRAMES_FIFO", fifo, 1);
     setenv("AUDIO_OUT", afifo, 1);
+    /* Film sound clock: AudioTrack 16 KiB buffer (~90 ms) + mixer/device. */
+    setenv("VPOD_AV_LAG_MS", "120", 0);
     setenv("TMPDIR", tmp_copy, 1);
     setenv("VPOD_MACHINE", "classic", 1);
     setenv("VPOD_MODE", accurate ? "accurate" : "performance", 1);

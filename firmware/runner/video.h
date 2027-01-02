@@ -84,6 +84,15 @@ void video_classic_tick(int plane_active, int plane_valid, uint64_t dsp_jobs);
  * and paces frames from that clock. Without an index this is a no-op. */
 void video_note_aac(const uint8_t *data, uint32_t len);
 
+/* Classic sound clock: the guest's DSP decoded `frames` PCM frames for the
+ * AAC frame video_note_aac last matched, and the guest's I2S output is
+ * playing `frames` stereo frames at `rate` Hz. The retail player keeps a
+ * look-ahead queue of decoded frames, so the decode position runs ahead of
+ * the sound; decoded against played-out frames gives the film time of the
+ * audio leaving the guest, which the picture follows. */
+void video_note_decoded(unsigned frames, const void *pcm);
+void video_note_audio_out(const void *pcm, unsigned frames, unsigned rate);
+
 /* The Classic guest triggered the VPU-B H.264 decoder: the movie player is
  * open, so the parsed movie audio rate may now own the I2S clock. */
 void video_note_vpu(void);
