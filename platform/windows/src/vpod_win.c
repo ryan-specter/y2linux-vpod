@@ -1128,6 +1128,8 @@ static void start_runner(AppState *a) {
     vpod_win_setenv("VPOD_CLASSIC_RAM_MB", a->accurate_mode ? "64" : "96", 1);
     vpod_win_setenv("FRAMES_FIFO", "\\\\.\\pipe\\vpod-frames.fifo", 1);
     vpod_win_setenv("AUDIO_OUT", "-", 1);
+    /* Film sound clock: WASAPI shared 50 ms buffer + ring/device. */
+    vpod_win_setenv("VPOD_AV_LAG_MS", "80", 0);
     battery_publish(a);
 
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
