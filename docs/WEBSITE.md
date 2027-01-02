@@ -52,7 +52,11 @@ Then run `python3 tools/site/gen.py` and `tools/site-check`, look at the pages a
 pixels wide, and use the wheel once with the keyboard. `gen.py` also writes `www/sitemap.xml` and
 `www/robots.txt`. `python3 tools/site/mini-sites.py` rebuilds the firmware mini-sites under
 `local/release/repos/`. `www/**/index.html` is written by the generator; a change made there by hand
-is lost.
+is lost. Two trees are raw files the generator leaves alone: `www/apk/` (the signed Alpine package
+repository, published by the packaging lane and kept byte-for-byte) and everything under
+`www/vpod/web/` except `www/vpod/web/about/`, which `gen.py` owns as the Web Preview's describe
+page. `www/vpod/web/index.html` is the Web Preview app's own shell, copied in by the web lane and
+never regenerated; it is also kept out of `sitemap.xml`.
 
 ## What may be said and shown
 
@@ -132,7 +136,7 @@ is lost.
   `www/shared/get.js` turns into **Get it for macOS / Windows / Linux / Android** from
   `navigator.userAgentData.platform`, `navigator.platform`, `maxTouchPoints` and the user agent,
   pointing at the asset in `GET_BUILDS`), **Download Preview** (the 0.9.0 preview release), **Use On
-  Web** (kept as soon until `WEB_PORT_URL` is set to the public browser port) and a **Download by
+  Web** (`WEB_PORT_URL`, now the public `/vpod/web/` page) and a **Download by
   platform** line with the explicit named files (macOS `.dmg`, Windows `.zip`, Linux `.tar.gz`,
   Android `.apk`) so every computer can download without relying on detection. A platform with no
   build of its own (iOS today) and unknown or unsupported browsers keep **Get it** and lead to the
@@ -144,10 +148,12 @@ is lost.
   a real capture of the vPod Android app. The caption says plainly that the frame is a drawn mockup
   and the screen is the app's own capture. The iOS page uses the guest's Now Playing capture.
 - `/downloads/` is the resources page: the store-version import path (Install Firmware Files for the .bin firmware, Games > Install from File for game zips) and the file table from `tools/site/downloads.py` (`PACKAGES`): the unencrypted iPod classic 2.0.5 package, RepriseOS 0.5.5, Rockbox 4.0, the forks, Iridium Full 0.9.0, and the Click Wheel Games Preservation Project archive. It names no app marketplace; the store versions are just "the store versions of vPod". Linked from `/get/`, the vPod page, the game archive and the footer.
-- `/vpod/web/` says only what the browser build is meant to be: vPod in the browser as WebAssembly
-  with nothing to install, the File System Access API for a local drive folder, streaming the pieces
-  it needs, a vPod / vPod Play switcher with vPod as the default landing, and donation buttons.
-  It says plainly that the build is in development and has no public page yet; add verified facts
+- `/vpod/web/` is live: the web lane's shipped bundle sits there as static files
+  (`www/vpod/web/`, never run through `gen.py`, no `/Users/...` paths inside). The describe copy is
+  `page('vpod/web/about/')` in `tools/site/pages.py` and says only verified facts: vPod Play as the
+  default tab (pick a game, loading screen, plays), the vPod tab as the full emulator with firmware
+  plus drive, everything bundled or streamed with ETAs, and the known guest reset about 20 s after
+  boot (shared-core defect being fixed), so the shelf and the launch loop work. Add verified facts
   only when the web lane reports them.
 - No address, password, file path or owner's name in a picture or on a page. Ryan Specter is named
   as the developer.

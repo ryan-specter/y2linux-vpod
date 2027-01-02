@@ -25,8 +25,8 @@ GET_BUILDS = (
     ('linux', 'Linux', 'vPod-linux-x64-0.10.0-test.1.tar.gz'),
     ('android', 'Android', 'vPod-Android-0.10.0.apk'),
 )
-# "Use On Web": the public browser port, once the web build has a page here (for example https://ryan-specter.github.io/y2linux-vpod/vpod/web/). Empty keeps the button as soon.
-WEB_PORT_URL = ''
+# "Use On Web": the public browser port (the static app bundle under www/vpod/web/, copied by the web lane).
+WEB_PORT_URL = 'https://ryan-specter.github.io/y2linux-vpod/vpod/web/'
 ISSUES_URL = 'https://github.com/ryan-specter/y2linux-vpod/issues/new'
 
 def get_files():
@@ -52,7 +52,7 @@ def get_footer():
 END_GROUPS = [
     ('Firmwares and players', [('repriseos/', 'RepriseOS'), ('rockbox/', 'Rockbox'), ('ipod-classic/', 'iPod classic'), ('lxde/', 'Iridium Full desktop'), ('repriseos/extensions/', 'All extensions'), ('classy/', 'Classy compared'), ('cost/', 'Restomod cost')]),
     ('Guides', [('guide/repriseos/', 'Getting started'), ('guide/', 'All first steps'), ('guide/rockbox/', 'Rockbox first steps'), ('games/', 'Games'), ('games/clickwheel/', 'Click-wheel game archive'), ('downloads/', 'Downloads and resources'), ('everyday/', 'Everyday tasks'), ('controls/', 'Every button'), ('finding-your-way/', 'Every menu'), ('sync/', 'Your music'), ('troubleshooting/', 'Troubleshooting'), ('troubleshooting/usb/', 'Slow USB transfers')]),
-    ('vPod on your device', [('vpod/y2/', 'vPod on the Y2'), ('vpod/mac/', 'vPod on a Mac'), ('vpod/android/', 'vPod on Android'), ('vpod/windows/', 'vPod on Windows'), ('vpod/linux/', 'vPod on Linux'), ('vpod/ios/', 'vPod on iPhone and iPad'), ('vpod/web/', 'vPod on the web'), ('vpod/y2linux/', 'vPod on Y2Linux')]),
+    ('vPod on your device', [('vpod/y2/', 'vPod on the Y2'), ('vpod/mac/', 'vPod on a Mac'), ('vpod/android/', 'vPod on Android'), ('vpod/windows/', 'vPod on Windows'), ('vpod/linux/', 'vPod on Linux'), ('vpod/ios/', 'vPod on iPhone and iPad'), ('vpod/web/', 'vPod Web Preview'), ('vpod/y2linux/', 'vPod on Y2Linux')]),
     ('The project', [('iridium/', 'Iridium'), ('vpod/', 'vPod'), ('days/', 'A week with it'), ('examples/', 'Everyday examples'), ('how-it-was-built/', 'How it was made'), ('progress/', 'What works so far'), ('get/', 'How to get it'), ('developers/', 'For developers'), ('credits/', 'People')]),
 ]
 def bar(up, here):
@@ -174,8 +174,11 @@ if __name__ == '__main__':
     write_page(OUT + '/index.html', s)
     pages = []
     for base, _, files in os.walk(OUT):
-        if 'index.html' in files:
-            rel = os.path.relpath(base, OUT).replace(os.sep, '/')
+        rel = os.path.relpath(base, OUT).replace(os.sep, '/')
+        # www/vpod/web/index.html is the Web Preview app's shell, owned by the
+        # web lane: no gen page and no sitemap entry for it. The describe page
+        # at vpod/web/about/ stays listed.
+        if 'index.html' in files and rel != 'vpod/web':
             pages.append(SITE if rel == '.' else SITE + rel + '/')
     pages.sort(key=lambda u: (u != SITE, u))
     with open(os.path.join(OUT, 'sitemap.xml'), 'w') as f:

@@ -585,7 +585,7 @@ clickwheel.add_page(page, lead, img, onward, route)
 
 # ---- Downloads and resources -------------------------------------------------
 import downloads
-page('downloads/', 'Downloads and resources: firmware packages, game zips and release files', 'Every downloadable file on the site: the unencrypted iPod classic 2.0.5 firmware zip, RepriseOS, Rockbox and fork releases as .bin packages, and the Click Wheel Games Preservation Project game archive.',
+page('downloads/', 'Downloads and resources: firmware packages, game zips, release files and the Alpine repository', 'Every downloadable file on the site: the unencrypted iPod classic 2.0.5 firmware zip, RepriseOS, Rockbox and fork releases as .bin packages, the Click Wheel Games Preservation Project game archive, and the signed Alpine package repository for on-device Iridium updates.',
      'cyan',
 lead('Every file, in one&nbsp;place.', 'The firmware packages, the game zips and the releases: what to download, and what each file is for.', y2('wheel/main-0.png', 480, 360, 'The RepriseOS main menu as the guest draws it'), go=get_buttons()) +
 downloads.downloads_section('../') +
