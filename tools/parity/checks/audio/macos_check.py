@@ -556,7 +556,7 @@ def find_runner(port: Path, scratch: Path, emit) -> tuple[Path | None, str]:
         "dev_dma.c", "dev_dwc2.c", "dev_gpio.c", "dev_i2c.c", "dev_i2s.c", "dev_ide.c", "dev_soc.c",
         "dev_usb.c", "disk_extent.c", "dock.c", "dram_backing.c", "frameout.c", "hle.c", "hostprof.c",
         "image_patch.c", "interp.c", "jit.c", "jobs.c", "machine.c", "main.c", "media.c", "privtrap.c",
-        "pv.c", "rb_root.c", "s5l8702.c", "uartc.c", "usb_bridge.c", "usb_bridge_dwc2.c",
+        "pv.c", "rb_root.c", "s5l8702.c", "alac.c", "uartc.c", "usb_bridge.c", "usb_bridge_dwc2.c",
         "usb_classic.c", "usb_role.c", "vcpu.c", "vdisk.c", "video.c", "vpu.c",
     ]
     bridge = "usb_bridge_stub.c" if sys.platform == "darwin" else "usb_bridge.c"
@@ -586,7 +586,7 @@ def host_codec_test(port: Path, root: Path, scratch: Path, evdir: Path, emit):
         runner = port / "firmware/runner"
     exe = scratch / "test-aac-songs"
     cmd = ["cc", "-O2", "-std=gnu99", "-DVPOD_HOST_AUDIOTOOLBOX", "-ffunction-sections",
-           "-fdata-sections", f"-I{runner}", str(tests / "test-aac-songs.c"),
+           "-fdata-sections", f"-I{runner}", str(tests / "test-aac-songs.c"), str(runner / "alac.c"),
            str(HERE / "aac_stubs.c"), "-framework", "AudioToolbox", "-lm", "-lpthread",
            "-Wl,-dead_strip", "-o", str(exe)]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)

@@ -66,6 +66,7 @@ void frameout_event(uint32_t kind, uint32_t value) { (void)kind; (void)value; }
 #define MINIMP3_IMPLEMENTATION
 #define MINIMP3_ONLY_MP3
 #include "minimp3.h"
+#include "alac.h"
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -8091,13 +8092,18 @@ static void dsp_job_trace(uint32_t posted) {
 #define DSP_STRIDE   2304u        /* 16-bit samples per slot: 1152 stereo frames */
 #define DSP_SLOTS    ((DSP_PCM_END - DSP_PCM) / (DSP_STRIDE * 2u))   /* 7 */
 
+#define DSP_IN_MAX   (65536u + 8u)  /* the largest packet the OS posts (an ALAC frame) */
+#define DSP_PCM_FRAMES 4096u        /* stereo frames the model can hold: one ALAC frame */
+
 static struct {
     mp3dec_t mp3;
+    vpod_alac_t alac;
+    int mode;                     /* codec mode the program was loaded for (0 AAC, 1 MP3, 3 ALAC, 5 Audible, -1 unknown) */
     unsigned wr;                  /* next output slot since the program started */
     int warned;                   /* the "no decoder" line was printed */
     int primed;                   /* the "AAC priming" line was printed */
-    uint8_t in[8192 + 4];         /* one frame plus a copy of its header */
-    mp3d_sample_t pcm[MINIMP3_MAX_SAMPLES_PER_FRAME];
+    uint8_t in[DSP_IN_MAX];       /* one frame plus a copy of its header */
+    int16_t pcm[DSP_PCM_FRAMES * 2u]; /* stereo pairs; MINIMP3 and FAAD write here too */
 } dsp;
 
 static void dsp_put16(uint32_t addr, uint32_t v) {
@@ -8117,9 +8123,28 @@ static uint32_t dsp_get16(uint32_t addr) {
  * slots, and a status block that says nothing is ready yet. */
 static void aac_reset(void);
 
+/* Codec mode the OS loaded the DSP program for, from the parameter block it
+ * writes at 0x2203FF00 before the first packet (0x0809b8a0-0x0809baa0):
+ * AAC sets bits 0..2 (7), MP3 and the uncompressed modes bit 0 (1), Audible
+ * bit 1 (3), ALAC and raw PCM bits 0..4 (0x1f). ALAC names pb/kb/mb in the
+ * block, raw PCM leaves those words zero. */
+static int dsp_param_mode(void) {
+    unsigned p0 = dsp_get16(DSP_PARAM) & 0x1fu;
+    if (p0 == 0x07u) return 0;
+    if (p0 == 0x01u) return 1;
+    if (p0 == 0x1fu) return (dsp_get16(DSP_PARAM + 8u) || dsp_get16(DSP_PARAM + 10u)) ? 3 : 6;
+    if (p0 == 0x03u) return 5;
+    return -1;
+}
+
 static void dsp_start(void) {
     mp3dec_init(&dsp.mp3);
     aac_reset();
+    if (dsp.alac.ready) vpod_alac_close(&dsp.alac);
+    /* The OS writes +0x984 to arm the program before it writes the parameter
+     * block (0x2203FF00), so the codec mode is read from the block at the
+     * first job, not here. */
+    dsp.mode = -2;
     dsp.wr = 0;
     dsp.warned = 0;               /* one "no decoder" line per program, not per process */
     dsp.primed = 0;
@@ -8133,6 +8158,9 @@ static void dsp_start(void) {
     dsp_put16(DSP_STATUS + 2u, 0u);
     dsp_put16(DSP_STATUS + 4u, DSP_STRIDE);
 }
+
+static unsigned dsp_slot_units(void) { return dsp.mode == 3 ? 0x2000u : DSP_STRIDE; }
+static unsigned dsp_slot_frames(void) { return dsp.mode == 3 ? 4096u : DSP_STRIDE / 2u; }
 
 /* Samples per channel in the MPEG audio frame whose header starts at h, or 0
  * when the bytes are not a Layer III frame header. */
@@ -8374,6 +8402,19 @@ static int wav_pcm_frames(const uint8_t *in, uint32_t n, int16_t *pcm,
  * fill the next slot. Returns the stereo frames written, 0 for none. */
 static unsigned dsp_job(uint32_t posted) {
     g_dsp_jobs++;
+    if (dsp.mode == -2) {
+        dsp.mode = dsp_param_mode();
+        if (dsp.mode == 3) {
+            /* Apple's ALAC program publishes one slot of 0x2000 16-bit samples
+             * (4096 stereo frames) and the OS never releases or advances it
+             * (0x080be638: modes 2, 3, 4 and 6 leave the index alone). */
+            dsp_put16(DSP_RING + 2u, 1u);
+            dsp_put16(DSP_RING + 4u, 0x2000u);
+            dsp_put16(DSP_RING + 10u, 0u);
+            dsp_put16(DSP_RING + 12u, 0u);
+            dsp_put16(DSP_STATUS + 4u, 0x2000u);
+        }
+    }
     uint32_t n = 0, d = posted & ~3u;
     for (int k = 0; k < 8 && (posted & 1u) && d; k++) {
         uint32_t ctl = ram_word(d + 4u), len = ctl >> 16, nx = ram_word(d);
@@ -8384,10 +8425,44 @@ static unsigned dsp_job(uint32_t posted) {
         if (!(nx & 1u)) break;
         d = nx & ~3u;
     }
-    unsigned want = mpeg_frame_samples(dsp.in, n);
+    unsigned want = dsp.mode == 3 ? 0u : mpeg_frame_samples(dsp.in, n);
     unsigned got;
     int ch = 2;                                  /* channels laid out in dsp.pcm */
     int song = aac_channels(dsp.in, n);          /* channels of the song; an MPEG header says its own below */
+    if (dsp.mode == 3) {
+        /* ALAC (codec mode 3): the OS posts one ALAC packet per job and reads
+         * count * 2 bytes from slot 0. The parameter block carries the bit
+         * depth, pb, kb and mb the stream's magic cookie named. */
+        if (song != 1 && song != 2) song = 2;
+        if (!dsp.alac.ready) {
+            unsigned bd = dsp_get16(DSP_PARAM + 4u);
+            if (bd != 16u && bd != 24u) bd = 16u;
+            if (!vpod_alac_open(&dsp.alac, bd, dsp_get16(DSP_PARAM + 6u),
+                                dsp_get16(DSP_PARAM + 10u), dsp_get16(DSP_PARAM + 8u),
+                                (unsigned)song, 4096u)) {
+                if (!dsp.warned++) fprintf(stderr, "dsp: no ALAC decoder for %u-bit, %d channel(s)\n", bd, song);
+                return 0;
+            }
+            fprintf(stderr, "dsp: ALAC decoder opened, %u-bit, pb %u mb %u kb %u, %d channel(s)\n",
+                    bd, dsp_get16(DSP_PARAM + 6u), dsp_get16(DSP_PARAM + 10u),
+                    dsp_get16(DSP_PARAM + 8u), song);
+        }
+        int16_t abuf[DSP_PCM_FRAMES * 2u];
+        unsigned frames = vpod_alac_decode(&dsp.alac, dsp.in, n, abuf, DSP_PCM_FRAMES);
+        if (!frames) {
+            if (!dsp.warned++) fprintf(stderr, "dsp: ALAC packet %u bytes did not decode\n", n);
+            return 0;
+        }
+        for (unsigned i = 0; i < frames; i++) {
+            int16_t l = abuf[i * (unsigned)song];
+            int16_t r = song == 1 ? l : abuf[i * 2u + 1u];
+            dsp.pcm[2u * i] = l;
+            dsp.pcm[2u * i + 1u] = r;
+        }
+        got = frames;
+        ch = 2;
+        goto dsp_slot;
+    }
     if (!want) {
         /* A mailbox job that is a RIFF/WAVE file is PCM, not AAC. Game SFX
          * files are 1-512 KiB and the OS reads them as 0x7d4-byte chunks
@@ -8444,22 +8519,40 @@ static unsigned dsp_job(uint32_t posted) {
         got = (unsigned)frames;
     }
 dsp_slot:
-    if (got > DSP_STRIDE / 2u) got = DSP_STRIDE / 2u;
-    uint8_t *out = s5l8702_ram_ptr(DSP_PCM + dsp.wr * DSP_STRIDE * 2u, DSP_STRIDE * 2u);
+    if (got > dsp_slot_frames()) got = dsp_slot_frames();
+    if (dsp.mode == 3) dsp.wr = 0;      /* the OS never advances the slot index for ALAC */
+    uint8_t *out = s5l8702_ram_ptr(DSP_PCM + dsp.wr * dsp_slot_units() * 2u, dsp_slot_units() * 2u);
     if (!out) return 0;
-    for (unsigned i = 0; i < got; i++) {
-        int16_t lr[2] = { dsp.pcm[i * ch], dsp.pcm[i * ch + ch - 1] };
-        memcpy(out + 4 * i, lr, 4u);
+    if (song == 1) {
+        /* A mono song's slot carries its samples once, two bytes each: the OS
+         * reads count * 2 bytes (0x080be60c) and expands them to stereo
+         * itself. Writing stereo pairs here made it take half of every frame
+         * and repeat each sample (the mono track played at half speed with
+         * gaps). */
+        for (unsigned i = 0; i < got; i++) {
+            int16_t m = dsp.pcm[i * ch];
+            memcpy(out + 2 * i, &m, 2u);
+        }
+    } else {
+        for (unsigned i = 0; i < got; i++) {
+            int16_t lr[2] = { dsp.pcm[i * ch], dsp.pcm[i * ch + ch - 1] };
+            memcpy(out + 4 * i, lr, 4u);
+        }
     }
     /* DSP_TEE=FILE: every decoded slot as written, to set against AUDIO_TEE
      * (what left the guest) when the two disagree. */
     static FILE *tee;
     static int tee_init;
     if (!tee_init++ && getenv("DSP_TEE")) tee = fopen(getenv("DSP_TEE"), "wb");
-    if (tee) fwrite(out, 4u, (size_t)got, tee);
+    if (tee) {
+        for (unsigned i = 0; i < got; i++) {
+            int16_t lr[2] = { dsp.pcm[i * ch], dsp.pcm[i * ch + ch - 1] };
+            fwrite(lr, 4u, 1u, tee);
+        }
+    }
     dsp_put16(DSP_RING + 10u + 4u * dsp.wr, 1u);
     dsp_put16(DSP_RING + 12u + 4u * dsp.wr, (uint32_t)got * (uint32_t)song);
-    dsp.wr = (dsp.wr + 1u) % DSP_SLOTS;
+    dsp.wr = dsp.mode == 3 ? 0u : (dsp.wr + 1u) % DSP_SLOTS;
     /* shortcut: both "ready" bits are set because the OS tests bit 1 for one
      * codec index and bit 0 for the rest (0x080BDDCC); revisit if a reader is
      * found that gives bit 1 another meaning. */
