@@ -205,6 +205,28 @@ out=$($ctl --list extension)
 echo "$out" | grep -q '^extension\talpha\tAlpha\t2.0\t13\tinstalled$'
 echo "ok   update-all stages and applies newer installed extension updates"
 
+# ---- refresh-catalog picks up newly listed RepriseOS homebrew games ----
+python3 - "$tmp/net/hb-cat.json" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+d = json.loads(p.read_text())
+d["entries"].append({"id": "fresh", "name": "Fresh Homebrew", "kind": "game",
+                     "version": "0.1",
+                     "package": {"url": "file:///nonexistent/fresh.zip", "size": 10}})
+p.write_text(json.dumps(d))
+PY
+$ctl --refresh-catalog | grep -q '^ok$'
+out=$($ctl --list game)
+echo "$out" | grep -q '^game	fresh	Fresh Homebrew	0.1	10	-$' || { echo "$out"; echo "FAIL: refresh-catalog did not pick up the newly listed homebrew game" >&2; exit 1; }
+echo "ok   refresh-catalog picks up newly listed RepriseOS homebrew games"
+
+# ---- an unreachable catalog keeps the cached rows (offline fallback) ----
+VPOD_REPRISE_HB_CATALOG="$tmp/net/missing.json" $ctl --refresh-catalog >/dev/null
+out=$($ctl --list game)
+echo "$out" | grep -q '^game	fresh	Fresh Homebrew	' || { echo "$out"; echo "FAIL: offline refresh dropped cached homebrew rows" >&2; exit 1; }
+echo "ok   offline refresh-catalog keeps cached homebrew rows"
+
 # ---- vPod Play shelf metadata listing ----
 $ctl --play-list > "$tmp/play.tsv"
 grep -q "$(printf 'shelf\tShelf Game\t2.0\tShelf Dev\t\tShelf description\t%s/drive/Reprise/Games/shelf/iTunesArtwork' "$tmp")" "$tmp/play.tsv" || { cat "$tmp/play.tsv"; echo "FAIL: play-list metadata row missing" >&2; exit 1; }
@@ -301,5 +323,10 @@ if VPOD_STORE_BUILD=1 $ctl --update-reprise >/dev/null 2>&1; then
     exit 1
 fi
 echo "ok   store build refuses online RepriseOS updates"
+if VPOD_STORE_BUILD=1 $ctl --refresh-catalog >/dev/null 2>&1; then
+    echo "FAIL: store build allowed an online catalog refresh" >&2
+    exit 1
+fi
+echo "ok   store build refuses online catalog refresh"
 
 echo "test-get-more: PASS"

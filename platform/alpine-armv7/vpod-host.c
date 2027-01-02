@@ -2921,12 +2921,25 @@ static void play_pick_local(HostState *h) {
     snprintf(h->play_cat_status, sizeof h->play_cat_status, "LOCAL GAME INSTALLED");
 }
 
+/* Name order for the combined games list, case-insensitive. */
+static int play_cat_name_cmp(const void *a, const void *b) {
+    const struct play_cat_row *ra = a, *rb = b;
+    int c = strcasecmp(ra->name, rb->name);
+    return c ? c : strcasecmp(ra->kind, rb->kind);
+}
+
+/* Add More Games: ONE combined list of RepriseOS homebrew games and
+ * click-wheel archive games sorted by name, then the local ZIP/.ipg row.
+ * Refreshes the online catalogs first so newly listed homebrew games appear;
+ * when the catalog cannot be reached only the local file row is offered. */
 static void play_cat_load(HostState *h) {
     h->play_cat_count = 0;
     h->play_cat_sel = 0;
     h->play_cat_top = 0;
     h->play_cat_status[0] = 0;
     if (h->store_build) return;
+    char ignore[64];
+    gm_tool2(h->catalog_tool, "--refresh-catalog", NULL, NULL, ignore, sizeof ignore);
     char out[32768];
     if (gm_tool2(h->catalog_tool, "--list", "all", NULL, out, sizeof out) != 0) {
         snprintf(h->play_cat_status, sizeof h->play_cat_status, "CATALOG UNAVAILABLE - TRY LOCAL ZIP");
@@ -2939,6 +2952,7 @@ static void play_cat_load(HostState *h) {
         char *f[8];
         play_split_tabs(line, f, 8);
         if (!f[0] || !f[1] || !f[2]) continue;
+        if (strcmp(f[0], "game") != 0 && strcmp(f[0], "clickwheel") != 0) continue;
         struct play_cat_row *r = &h->play_cat[h->play_cat_count++];
         memset(r, 0, sizeof *r);
         snprintf(r->kind, sizeof r->kind, "%s", f[0]);
@@ -2947,6 +2961,7 @@ static void play_cat_load(HostState *h) {
         snprintf(r->version, sizeof r->version, "%s", f[3] ? f[3] : "");
         snprintf(r->state, sizeof r->state, "%s", f[5] ? f[5] : "-");
     }
+    qsort(h->play_cat, (size_t)h->play_cat_count, sizeof h->play_cat[0], play_cat_name_cmp);
 }
 
 static int play_cat_total(const HostState *h) { return h->play_cat_count + 1; }
@@ -3610,7 +3625,10 @@ static int run_self_test(void) {
                    "log=\"%s\"\n"
                    "case \"$1\" in\n"
                    "  --list) printf 'clickwheel\\t22020\\tAsphalt 4\\t1.0\\t100\\t-\\n"
-                   "game\\tdemo\\tDemo Game\\t1.2\\t200\\t-\\n'; exit 0 ;;\n"
+                   "game\\tdemo\\tDemo Game\\t1.2\\t200\\t-\\n"
+                   "app\\tcalc\\tCalc\\t1.0\\t300\\t-\\n"
+                   "extension\\tequalizer\\tEqualizer\\t0.2.1\\t400\\t-\\n'; exit 0 ;;\n"
+                   "  --refresh-catalog) exit 0 ;;\n"
                    "  --play-list) printf '22020\\tAsphalt 4\\t1.0\\tGameloft\\t2008-12-02\\tRace your car.\\t\\t/tmp\\n"
                    "demo\\tDemo Game\\t1.2\\tTest Dev\\t2008-01-02\\tPuzzle game.\\t\\t/tmp\\n'; exit 0 ;;\n"
                    "  --stage) echo \"stage $2 $3\" >> \"$log\"; exit 0 ;;\n"
@@ -4488,6 +4506,13 @@ int main(int argc, char **argv) {
             const char *verb = argv[++i];
             const char *a1 = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : NULL;
             const char *a2 = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : NULL;
+            if (strcmp(verb, "--list") == 0) {
+                /* Listing refreshes the online catalogs first so newly listed
+                 * RepriseOS homebrew games appear. Best effort: offline keeps
+                 * the cached catalog. */
+                char ignore[64];
+                gm_tool2(g_host.catalog_tool, "--refresh-catalog", NULL, NULL, ignore, sizeof ignore);
+            }
             int rc = gm_tool2(g_host.catalog_tool, verb, a1, a2, out, sizeof out);
             fputs(out, stdout);
             /* The runner reads extensions and games at boot: say when that is. */
