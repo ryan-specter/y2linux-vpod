@@ -24,6 +24,7 @@ public final class VpodWheelInputTest {
         midFadeReplaceContinues();
         landingDeltaPure();
         landingSweepPackets();
+        reAnchorAbsolute();
         placementAbsolute();
         forceRest();
         System.out.println("VpodWheelInputTest: all checks passed");
@@ -342,6 +343,51 @@ public final class VpodWheelInputTest {
                 "a landing under one wheel position rides the re-touch packet");
         check(VpodWheelInput.landSweepDeg(4f).length >= 2,
                 "a landing past one wheel position is swept so the guest sees it");
+    }
+
+    // The landing is an absolute re-anchor: the wheel position becomes the
+    // angle the re-placed finger sits at around the fixed wheel centre, and
+    // the travel to get there is measured from the wheel's own current phase.
+    // The phase is an accumulator that drifts from the finger's geometric
+    // angle over a gesture, so a travel from the remembered lift angle would
+    // land the wheel wherever the drift left it — the owner's case (wheel at
+    // 9 o'clock, finger re-placed right at 3 o'clock) must end at exactly
+    // 3 o'clock, and so must the drifted case.
+    private static void reAnchorAbsolute() {
+        checkNear(VpodWheelInput.landTravelDeg(270f, 90f), -180f, 0.001f,
+                "wheel at 9 o'clock, finger placed right: half-turn to 3 o'clock");
+        checkNear(VpodWheelInput.landTravelDeg(90f, 270f), -180f, 0.001f,
+                "wheel at 3 o'clock, finger placed left: half-turn (wrap's leftward pick; the end angle is the same either way)");
+        checkNear(VpodWheelInput.landTravelDeg(90f, 260f), 170f, 0.001f,
+                "a near half-turn takes the short way round");
+        checkNear(VpodWheelInput.landTravelDeg(40f, 90f), 50f, 0.001f,
+                "drifted wheel still re-anchors at the finger's angle, not the lift angle");
+        checkNear(VpodWheelInput.landTravelDeg(90f, 90f), 0f, 0.001f,
+                "same-spot re-place continues without a jump");
+
+        // End-to-end over the sweep: applying the swept travel lands the
+        // wheel exactly on the finger's angle, drifted start included.
+        VpodWheelInput w = new VpodWheelInput();
+        w.freshPlace(-90f); // wheel at 9 o'clock as the finger sits there
+        for (float s : VpodWheelInput.landSweepDeg(
+                VpodWheelInput.landTravelDeg(w.phaseDeg(),
+                        VpodWheelInput.placementAngleDeg(140, 100, 100, 100, 5f)))) {
+            w.land(s);
+        }
+        checkNear(w.phaseDeg(), 90f, 0.01f, "9 o'clock wheel re-placed right lands at 3 o'clock");
+
+        VpodWheelInput drifted = new VpodWheelInput();
+        drifted.freshPlace(40f); // the accumulator drifted away from geometry
+        for (float s : VpodWheelInput.landSweepDeg(
+                VpodWheelInput.landTravelDeg(drifted.phaseDeg(),
+                        VpodWheelInput.placementAngleDeg(40, 100, 100, 100, 5f)))) {
+            drifted.land(s);
+        }
+        checkNear(drifted.phaseDeg(), 270f, 0.01f,
+                "drifted wheel re-placed at 9 o'clock lands at 9 o'clock, not at the drift");
+
+        checkNear(VpodWheelInput.wrap180(200f), -160f, 0.001f, "wrap takes the shortest way round");
+        checkNear(VpodWheelInput.wrap180(-200f), 160f, 0.001f, "wrap is symmetric");
     }
 
     // A fresh placement reports its own absolute position around the fixed

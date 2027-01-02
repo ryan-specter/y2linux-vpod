@@ -146,7 +146,7 @@ final class VpodWheelInput {
         if ((float) Math.hypot(rdx, rdy) < slopPx) return 0f;
         float ra = (float) Math.atan2(rdx, -rdy); // 0 = top, +CW, same as the view
         float d = (ra - restAngle) * 180f / (float) Math.PI;
-        return ((d % 360f) + 540f) % 360f - 180f;
+        return wrap180(d);
     }
 
     /** A re-placed finger's landing, divided into the packets a fast sweeping
@@ -157,13 +157,31 @@ final class VpodWheelInput {
      * position, so the re-touch packet carries it alone. Pure, so the view's
      * paced emission and the host JVM test share one sweep rule. */
     static float[] landSweepDeg(float deltaDeg) {
-        float d = ((deltaDeg % 360f) + 540f) % 360f - 180f;
+        float d = wrap180(deltaDeg);
         if (Math.abs(d) <= WHEEL_POS_DEG) return new float[] { d };
         int n = Math.max(2, (int) Math.ceil(Math.abs(d) / LAND_STEP_DEG));
         float[] steps = new float[n];
         float step = d / n;
         for (int i = 0; i < n; i++) steps[i] = step;
         return steps;
+    }
+
+    /** Shortest signed arc in degrees, in [-180, 180). */
+    static float wrap180(float dDeg) {
+        return ((dDeg % 360f) + 540f) % 360f - 180f;
+    }
+
+    /** The wheel travel a re-placed finger commands: an absolute re-anchor.
+     * The wheel position becomes the angle the finger now sits at around the
+     * fixed virtual wheel centre, so the travel is measured from the wheel's
+     * own current phase — never from the remembered lift angle. The phase is
+     * an accumulator whose zero point drifts from the finger's geometric
+     * angle over a gesture (movement reads around the gesture's blended
+     * centre, and past-window fresh placements are the only other anchor), so
+     * a travel from the remembered lift angle would land the wheel wherever
+     * the drift put it, not where the finger is. */
+    static float landTravelDeg(float phaseDeg, float placedDeg) {
+        return wrap180(placedDeg - phaseDeg);
     }
 
     /** Absolute wheel angle of a touch around the virtual wheel's fixed centre:

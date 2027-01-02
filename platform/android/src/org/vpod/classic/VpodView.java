@@ -128,6 +128,12 @@ public class VpodView extends View {
     private boolean wheelTracking;
     private boolean gestureOnFasciaWheel;
     private boolean selectPressed;
+    // The pointer the live gesture belongs to: the finger that went down. A
+    // second contact (a palm on a landscape grip, a resting thumb) must
+    // neither steal the gesture nor freeze it on a lifted pointer's last
+    // coordinates — moves and lifts read only this pointer, and its own
+    // POINTER_UP ends the gesture like a lift.
+    private int touchPointerId = -1;
     private int fasciaPressSector; // 0 none, 1 menu, 2 next, 3 play, 4 prev, 5 center
     private float dynCx, dynCy;
     private float pathMinX, pathMaxX, pathMinY, pathMaxY;
@@ -836,9 +842,16 @@ public class VpodView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
-        float x = e.getX(), y = e.getY();
-        switch (e.getActionMasked()) {
+        int action = e.getActionMasked();
+        int idx = 0;
+        if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_POINTER_UP) {
+            idx = e.findPointerIndex(touchPointerId);
+            if (idx < 0) return true; // not the tracked finger's event
+        }
+        float x = e.getX(idx), y = e.getY(idx);
+        switch (action) {
             case MotionEvent.ACTION_DOWN:
+                touchPointerId = e.getPointerId(e.getActionIndex());
                 if (portraitFascia && !holdRect.isEmpty() && holdRect.contains(x, y)) {
                     toggleHold();
                     return true;
@@ -911,24 +924,29 @@ public class VpodView extends View {
                 wheel.onTouchDown(nowMs);
                 boolean pulse = wheel.pulseRequested();
                 if (reposition) {
-                    // Re-place inside the window: the finger lands where it
-                    // sits on the virtual wheel — its angle around the fixed
-                    // wheel centre, relative to the angle the finger left at,
-                    // applied to the held phase (a touch placed left of a
-                    // Next-position finger lands at Prev). Never an arbitrary
-                    // reset. The landing is swept, not teleported: the guest's
-                    // wheel driver acts on movement between consecutive touch
-                    // packets, so one packet with the whole jump re-anchors it
-                    // without the wheel ever turning (headless runner probe,
-                    // 2027-01-02: one packet never scrolls, swept packets do).
-                    // The cue stays anchored where the finger lifted: the
-                    // ghost dot on it is what the next placement lands
-                    // relative to.
+                    // Re-place inside the window: the wheel position becomes
+                    // the angle the finger now sits at around the fixed
+                    // virtual wheel centre — an absolute re-anchor (a touch
+                    // placed left of a Next-position finger lands at Prev, a
+                    // 9 o'clock finger placed right becomes 3 o'clock),
+                    // never an arbitrary reset. The travel is measured from
+                    // the wheel's current phase, because the phase drifts
+                    // from the finger's geometric angle over a gesture; a
+                    // travel from the remembered lift angle would land the
+                    // wheel wherever the drift left it. The travel is swept,
+                    // not teleported: the guest's wheel driver acts on
+                    // movement between consecutive touch packets, so one
+                    // packet with the whole jump re-anchors it without the
+                    // wheel ever turning (headless runner probe, 2027-01-02:
+                    // one packet never scrolls, swept packets do). The cue
+                    // stays anchored where the finger lifted: the ghost dot
+                    // on it is what the next placement lands relative to.
                     freshWheel = false;
-                    if (!Float.isNaN(restAngle)) {
-                        startLandSweep(VpodWheelInput.landDelta(x, y, restCx, restCy, restAngle, dp(5)));
+                    float placedDeg = VpodWheelInput.placementAngleDeg(x, y, wheelCx, wheelCy, dp(5));
+                    if (!Float.isNaN(placedDeg)) {
+                        startLandSweep(VpodWheelInput.landTravelDeg(wheel.phaseDeg(), placedDeg));
                     } else {
-                        emitPhaseWheelPos(); // registers the re-touch at the held position
+                        emitPhaseWheelPos(); // too near the centre to re-anchor; re-touch at the held position
                     }
                 } else {
                     freshWheel = true;
@@ -1039,6 +1057,9 @@ public class VpodView extends View {
                 invalidate();
                 return true;
 
+            case MotionEvent.ACTION_POINTER_UP:
+                if (e.getPointerId(e.getActionIndex()) != touchPointerId) return true;
+                // fall through: the tracked finger lifted while others remain
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 removeCallbacks(longTouch);
@@ -1056,7 +1077,10 @@ public class VpodView extends View {
                     selectUp();
                     long upMs = SystemClock.uptimeMillis();
                     long dt = upMs - downAt;
-                    boolean isUp = (e.getActionMasked() == MotionEvent.ACTION_UP);
+                    // A tap still counts when the tracked finger lifts under a
+                    // second contact (two-thumb chord on a square screen).
+                    boolean isUp = (action == MotionEvent.ACTION_UP
+                            || action == MotionEvent.ACTION_POINTER_UP);
                     cancelLandSweep(); // a lift mid-sweep freezes the wheel where it got to
                     if (lastSentWheelPos >= 0) {
                         MainActivity.nativeWheelLift();
