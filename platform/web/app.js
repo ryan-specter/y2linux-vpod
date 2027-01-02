@@ -122,12 +122,16 @@ const Progress = {
   tick(id, s) {
     const r = this.rows.get(id);
     if (!r) return;
-    const pct = s.total ? Math.round((s.got / s.total) * 100) : 0;
+    const memo = r.memo || {};
+    const got = s.got ?? memo.got, total = s.total ?? memo.total, speed = s.speed ?? memo.speed;
+    r.memo = { got, total, speed };        /* a done-only tick keeps the last numbers */
+    const pct = total ? Math.round((got / total) * 100) : 0;
     const fill = r.row.querySelector("i");
-    fill.style.width = pct + "%";
-    const speed = s.speed ? " · " + fmtBytes(s.speed) + "/s" : "";
+    fill.style.width = (s.done ? 100 : pct) + "%";
+    const speedText = speed ? " · " + fmtBytes(speed) + "/s" : "";
     const eta = s.eta && !s.done ? " · " + (s.eta > 90 ? Math.round(s.eta / 60) + " min" : Math.ceil(s.eta) + " s") : "";
-    r.row.querySelector(".bar-text").textContent = pct + "% · " + fmtBytes(s.got) + (s.total ? " / " + fmtBytes(s.total) : "") + speed + eta;
+    const text = s.done && got === undefined ? "done" : pct + "% · " + fmtBytes(got) + (total ? " / " + fmtBytes(total) : "") + speedText + eta;
+    r.row.querySelector(".bar-text").textContent = text;
     if (s.done) setTimeout(() => { r.row.remove(); this.rows.delete(id); }, 900);
   },
   fail(id, text) {
@@ -560,7 +564,7 @@ async function demoStore() {
     Progress.tick("demo", { got, total, speed: got / ((performance.now() - t0) / 1000) });
     files.push({ path, file, size: entry.bytes ?? entry.size });
   }
-  Progress.tick("demo", { done: true });
+  Progress.tick("demo", { got: total, total, done: true });
   state.drive = {
     kind: "tree", label: "demo store", files, totalBytes: total, opfs: store,
     capacityMB: Math.max(4096, Math.ceil(total / 1048576) + 2048),
