@@ -3,6 +3,7 @@ package org.vpod.classic;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.ProgressDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -1254,19 +1255,69 @@ public class MainActivity extends Activity implements VpodView.EventListener {
                 .setMessage(VpodNotices.installBeforeBody()
                         + (item.size > 0 ? "\n\nSize: " + (item.size / (1024 * 1024) + 1) + " MB" : ""))
                 .setPositiveButton(VpodNotices.installConfirmButton(), (d, w) -> {
-                    Toast.makeText(this, "Downloading " + item.name + "…", Toast.LENGTH_SHORT).show();
+                    showInstallProgress(item.name);
                     new Thread(() -> {
                         try {
-                            VpodAndroidBridge.install(item, all, driveFolder);
-                            runOnUiThread(() -> offerInstallRestart(item.name));
+                            VpodAndroidBridge.install(item, all, driveFolder,
+                                    installProgressListener());
+                            runOnUiThread(() -> {
+                                dismissInstallProgress();
+                                offerInstallRestart(item.name);
+                            });
                         } catch (Exception e) {
-                            runOnUiThread(() -> Toast.makeText(this,
-                                    "Install failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                            runOnUiThread(() -> {
+                                dismissInstallProgress();
+                                Toast.makeText(this,
+                                        "Install failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                            });
                         }
                     }, "vpod-getmore-dl").start();
                 })
                 .setNegativeButton("Not Now", null)
                 .show();
+    }
+
+    /** Live install progress (docs/INSTALL-PROGRESS.md): one determinate
+     * dialog row per download, with the real percent, byte counts and ETA.
+     * ProgressDialog is deprecated on new Androids but is the one control
+     * that renders the same on legacy rooted Android 4.x, which this host
+     * still supports. */
+    private ProgressDialog installProgress;
+
+    @SuppressWarnings("deprecation")
+    private void showInstallProgress(String name) {
+        dismissInstallProgress();
+        installProgress = new ProgressDialog(this);
+        installProgress.setTitle("Installing " + name);
+        installProgress.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        installProgress.setMax(100);
+        installProgress.setProgress(0);
+        installProgress.setCancelable(false);
+        installProgress.show();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void dismissInstallProgress() {
+        if (installProgress != null) {
+            installProgress.dismiss();
+            installProgress = null;
+        }
+    }
+
+    /** The listener that paints the shared record into the dialog row. */
+    private VpodAndroidBridge.ProgressListener installProgressListener() {
+        return (phase, percent, bytesDone, bytesTotal, etaSeconds) -> runOnUiThread(() -> {
+            @SuppressWarnings("deprecation")
+            ProgressDialog dialog = installProgress;
+            if (dialog == null) return;
+            dialog.setProgress(Math.max(0, Math.min(100, percent)));
+            StringBuilder line = new StringBuilder(phase);
+            String bytes = VpodInstallProgress.bytesText(bytesDone, bytesTotal);
+            String eta = VpodInstallProgress.etaText(etaSeconds);
+            if (!bytes.isEmpty()) line.append(" \u00b7 ").append(bytes);
+            if (!eta.isEmpty()) line.append(" \u00b7 ").append(eta);
+            dialog.setMessage(line.toString());
+        });
     }
 
     /**
@@ -1298,7 +1349,10 @@ public class MainActivity extends Activity implements VpodView.EventListener {
                     if (local.isFile()) osos = local;
                 }
                 File assemble = new File(getApplicationInfo().nativeLibraryDir, "libvpodassemble.so");
-                res = VpodRepriseUpdater.update(driveFolder, bodyDir, current, osos, assemble, getCacheDir());
+                runOnUiThread(() -> showInstallProgress("RepriseOS"));
+                res = VpodRepriseUpdater.update(driveFolder, bodyDir, current, osos, assemble,
+                        getCacheDir(), new VpodInstallProgress.Tracker((phase, pct, done, total, eta) ->
+                        installProgressListener().onProgress(phase, pct, done, total, eta)));
             } catch (Exception e) {
                 relErr = e.getMessage() == null ? e.toString() : e.getMessage();
             }
@@ -1309,11 +1363,15 @@ public class MainActivity extends Activity implements VpodView.EventListener {
                 for (VpodAndroidBridge.CatalogItem it : all) {
                     if (!VpodAndroidBridge.KIND_EXTENSION.equals(it.kind)
                             || !"update".equals(it.state)) continue;
-                    VpodAndroidBridge.install(it, all, driveFolder);
+                    runOnUiThread(() -> showInstallProgress(it.name));
+                    VpodAndroidBridge.install(it, all, driveFolder,
+                            installProgressListener());
                     staged++;
                 }
+                runOnUiThread(this::dismissInstallProgress);
             } catch (Exception e) {
                 catErr = e.getMessage() == null ? e.toString() : e.getMessage();
+                runOnUiThread(this::dismissInstallProgress);
             }
             final VpodRepriseUpdater.Result found = res;
             final String relError = relErr, catError = catErr;
@@ -1333,6 +1391,7 @@ public class MainActivity extends Activity implements VpodView.EventListener {
             if (catError != null) msg.append(" Extension catalog check failed: ").append(catError);
             final String text = msg.toString();
             runOnUiThread(() -> {
+                dismissInstallProgress();
                 if (changed) {
                     offerRestart("Restart vPod to finish the update", text);
                 } else if (found != null) {
@@ -1644,16 +1703,23 @@ public class MainActivity extends Activity implements VpodView.EventListener {
                 .setMessage(VpodNotices.installBeforeBody()
                         + "\n\nWhen it finishes, vPod restarts into the game.")
                 .setPositiveButton(VpodNotices.installConfirmButton(), (d, w) -> {
-                    Toast.makeText(this, "Downloading " + item.name + "…", Toast.LENGTH_SHORT).show();
+                    showInstallProgress(item.name);
                     new Thread(() -> {
                         try {
-                            VpodAndroidBridge.install(item, all, driveFolder);
+                            VpodAndroidBridge.install(item, all, driveFolder,
+                                    installProgressListener());
                             VpodPlay.stageRequest(driveFolder, item.id);
-                            runOnUiThread(() -> offerInstallRestart(item.name));
+                            runOnUiThread(() -> {
+                                dismissInstallProgress();
+                                offerInstallRestart(item.name);
+                            });
                         } catch (Exception e) {
                             VpodPlay.clearRequest(driveFolder);
-                            runOnUiThread(() -> Toast.makeText(this,
-                                    "Install failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                            runOnUiThread(() -> {
+                                dismissInstallProgress();
+                                Toast.makeText(this,
+                                        "Install failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                            });
                         }
                     }, "vpod-play-install").start();
                 })
