@@ -99,6 +99,7 @@
  * (firmware/runner/frameout.h). The numbers are the contract, so the host
  * compiles against a runner that predates them. */
 #define EVENT_GAME_LIFE  7u   /* 1 a click-wheel game window is up, 0 it dropped */
+#define EVENT_CLICKER    8u   /* 1 the guest's piezo clicker is on, 0 it is Off */
 #define EVENT_TRACK      9u   /* the guest opened a track (path in RUNNER_TMP/nowplaying) */
 #define EVENT_PLAYSTATE 10u   /* the guest's audio is playing (1) or not (0) */
 
@@ -361,6 +362,7 @@ typedef struct {
      * shelf. */
     int            expose_firmware;   /* persisted, default 0 */
     int            game_life;         /* runner: 1 = a game window is up */
+    int            clicker_on;        /* runner: 1 = piezo clicker on (EVENT_CLICKER) */
     int            play_exit;         /* launcher status said the game ended */
     int            play_checked_ms;
     char           play_seen_status[64];
@@ -2107,6 +2109,7 @@ static void init_state(HostState *h) {
     /* Absent hardware (FM radio, raw USB gadget) stays inactive on desktop */
     h->caps = VPOD_CAP_DISPLAY | VPOD_CAP_TOUCH_WHEEL | VPOD_CAP_KEYBOARD |
               VPOD_CAP_AUDIO_OUT | VPOD_CAP_STORAGE | VPOD_CAP_CHARGING;
+    h->clicker_on = 1;
     h->store_build = is_store_build();
     h->system = h->store_build ? SYS_ROCKBOX : SYS_REPRISE;
     {
@@ -3916,12 +3919,22 @@ static void gm_eta_line(const HostState *h, char *out, size_t cap) {
         snprintf(out, cap, "%d:%02d remaining", h->gm_eta / 60, h->gm_eta % 60);
 }
 
+static int fork_backup_guard(const char *drive, char *err, size_t cap);
+
 /* The install worker: stage/remove/download, then apply into the drive. */
 static void *gm_worker_fn(void *arg) {
     HostState *h = (HostState *)arg;
     char out[512] = "";
+    char bk_err[256] = "";
     int rc = 0;
     const char *drive = h->gm_worker_drive;
+    if (fork_backup_guard(drive, bk_err, sizeof bk_err) != 0) {
+        snprintf(h->gm_worker_out, sizeof h->gm_worker_out, "error\t%s", bk_err);
+        h->gm_rc = 1;
+        snprintf(h->gm_phase, sizeof h->gm_phase, "FAILED");
+        h->gm_done = 1;
+        return NULL;
+    }
     if (!strcmp(h->gm_worker_action, "file")) {
         rc = gm_tool2(h, "--install-file", h->gm_worker_path, NULL, out, sizeof out);
         if (rc == 0) rc = gm_tool2(h, "--apply", drive, NULL, out, sizeof out);
@@ -3972,7 +3985,12 @@ static void get_more_commit(HostState *h) {
     const char *drive = (h->folder_path && *h->folder_path) ? h->folder_path : h->disk_path;
     if (h->self_test) {
         char out[512] = "";
+        char bk_err[256] = "";
         int rc = 0;
+        if (fork_backup_guard(drive, bk_err, sizeof bk_err) != 0) {
+            gm_finish_commit(h, action, subject, 1, bk_err, was_running);
+            return;
+        }
         if (strcmp(action, "file") == 0) {
             rc = gm_tool2(h, "--install-file", path, NULL, out, sizeof out);
             if (rc == 0) rc = gm_tool2(h, "--apply", drive ? drive : "", NULL, out, sizeof out);
@@ -4224,6 +4242,85 @@ static int copy_file_atomic(const char *src, const char *dst) {
 static int sync_file(const char *src, const char *dst) {
     if (same_content(src, dst)) return 0;
     return copy_file_atomic(src, dst);
+}
+
+static int copy_tree_count(const char *src, const char *dst, int *files_out) {
+    struct stat st;
+    if (lstat(src, &st) != 0) return -1;
+    if (S_ISLNK(st.st_mode)) return 0;
+    if (S_ISDIR(st.st_mode)) {
+        mkdir_p_simple(dst);
+        DIR *d = opendir(src);
+        if (!d) return -1;
+        int rc = 0;
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+            char s[1600], t[1600];
+            snprintf(s, sizeof s, "%s/%s", src, de->d_name);
+            snprintf(t, sizeof t, "%s/%s", dst, de->d_name);
+            if (copy_tree_count(s, t, files_out) != 0) { rc = -1; break; }
+        }
+        closedir(d);
+        return rc;
+    }
+    if (copy_file_atomic(src, dst) != 0) return -1;
+    if (files_out) (*files_out)++;
+    return 0;
+}
+
+/* Back up Rockbox and fork folders (.rockbox, .podbox, .rockpod) into
+ * <drive>/.vpod-store/backups/<UTC stamp>/ with backup.json before installs
+ * or updates rewrite drive state. */
+static int fork_backup_guard(const char *drive, char *err, size_t cap) {
+    if (err && cap) err[0] = 0;
+    if (!drive || !*drive) return 0;
+    struct stat dst;
+    if (stat(drive, &dst) != 0 || !S_ISDIR(dst.st_mode)) return 0;
+    static const char *const FORKS[] = { ".rockbox", ".podbox", ".rockpod", NULL };
+    int any = 0;
+    for (int i = 0; FORKS[i]; i++) {
+        char path[1300];
+        snprintf(path, sizeof path, "%s/%s", drive, FORKS[i]);
+        if (access(path, F_OK) == 0) any = 1;
+    }
+    if (!any) return 0;
+    time_t now = time(NULL);
+    struct tm tm;
+    gmtime_r(&now, &tm);
+    char stamp[32];
+    strftime(stamp, sizeof stamp, "%Y%m%dT%H%M%SZ", &tm);
+    char root[1400];
+    snprintf(root, sizeof root, "%s/.vpod-store/backups/%s", drive, stamp);
+    for (int suffix = 1; access(root, F_OK) == 0 && suffix < 100; suffix++) {
+        snprintf(root, sizeof root, "%s/.vpod-store/backups/%s-%d", drive, stamp, suffix);
+    }
+    mkdir_p_simple(root);
+    int total_files = 0;
+    char forks_json[128] = "[";
+    size_t flen = 1;
+    for (int i = 0; FORKS[i]; i++) {
+        char src[1300], tgt[1600];
+        snprintf(src, sizeof src, "%s/%s", drive, FORKS[i]);
+        if (access(src, F_OK) != 0) continue;
+        snprintf(tgt, sizeof tgt, "%s/%s", root, FORKS[i]);
+        if (copy_tree_count(src, tgt, &total_files) != 0) {
+            if (err && cap) snprintf(err, cap, "Could not back up %s", FORKS[i]);
+            return -1;
+        }
+        if (flen > 1 && flen + 1 < sizeof forks_json) forks_json[flen++] = ',';
+        flen += (size_t)snprintf(forks_json + flen, sizeof forks_json - flen, "\"%s\"", FORKS[i]);
+    }
+    if (flen + 1 < sizeof forks_json) { forks_json[flen++] = ']'; forks_json[flen] = 0; }
+    char meta[1600], json[256];
+    snprintf(meta, sizeof meta, "%s/backup.json", root);
+    snprintf(json, sizeof json, "{\"files\":%d,\"fork\":%s,\"timestamp\":\"%s\"}\n",
+             total_files, forks_json, stamp);
+    if (write_file_atomic(meta, json) != 0) {
+        if (err && cap) snprintf(err, cap, "Could not write backup.json");
+        return -1;
+    }
+    return 0;
 }
 
 /* Extensions that need the Y2 or hardware this host lacks; the list matches
@@ -4722,6 +4819,12 @@ static void host_update_reprise(HostState *h, int restart_runner) {
     }
     int shelf = h->play_mode && !h->play_running;
     int was_running = h->runner_pid > 0 || h->running;
+    char bk_err[256] = "";
+    const char *drive = (h->folder_path && *h->folder_path) ? h->folder_path : h->disk_path;
+    if (fork_backup_guard(drive, bk_err, sizeof bk_err) != 0) {
+        host_notice("vPod Update", bk_err[0] ? bk_err : "Could not back up Rockbox folders.");
+        return;
+    }
     if (!h->self_test) stop_runner(h);
     get_more_setenv(h);
     char out[2048] = "";
@@ -4896,6 +4999,13 @@ static void *frame_thread_fn(void *arg) {
                 h->backlight_level = (int)(val & 0xffu);
             } else if (kind == EVENT_GAME_LIFE) {
                 h->game_life = val ? 1 : 0;
+            } else if (kind == EVENT_CLICKER) {
+                int on = val ? 1 : 0;
+                if (h->clicker_on && !on && h->dragging_wheel) {
+                    send_key(h, '&');
+                    h->wheel_pos = -1;
+                }
+                h->clicker_on = on;
             } else if (kind == EVENT_TRACK) {
                 h->track_serial = (int)val;
                 h->np_dirty = 1;
@@ -5025,6 +5135,7 @@ static void *drive_watch_fn(void *arg) {
 
 static int start_runner(HostState *h) {
     stop_runner(h);
+    h->clicker_on = 1;
     resolve_drive(h);
     folder_init(h);
     host_power_publish(h);
@@ -5647,6 +5758,7 @@ static void host_pointer_move(HostState *h, int x, int y) {
         return;
     }
     if (h->dragging_wheel) {
+        if (!h->clicker_on) return;
         if (!h->wheel_moved &&
             abs(x - h->wheel_down_x) + abs(y - h->wheel_down_y) >= 3) {
             h->wheel_moved = 1;
@@ -6093,6 +6205,30 @@ static int selftest_wave1(void) {
         if (saved_folder[0]) setenv("VPOD_FOLDER", saved_folder, 1);
         else unsetenv("VPOD_FOLDER");
         h->folder_path = NULL;
+    }
+
+    /* Fork backup guard: backs up .rockbox with backup.json. */
+    {
+        char fdrive[700], rb[760], cfg[800], broot[760], berr[256] = "";
+        snprintf(fdrive, sizeof fdrive, "%s/fork-drive", tmp);
+        snprintf(rb, sizeof rb, "%s/.rockbox", fdrive);
+        snprintf(cfg, sizeof cfg, "%s/config.cfg", rb);
+        snprintf(broot, sizeof broot, "%s/.vpod-store/backups", fdrive);
+        mkdir_p_simple(rb);
+        if (write_file_atomic(cfg, "theme=dark\n") != 0) return 247;
+        if (fork_backup_guard(fdrive, berr, sizeof berr) != 0) return 248;
+        DIR *bd = opendir(broot);
+        if (!bd) return 249;
+        int found_json = 0;
+        struct dirent *de;
+        while ((de = readdir(bd)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            char jpath[1024];
+            snprintf(jpath, sizeof jpath, "%s/%s/backup.json", broot, de->d_name);
+            if (access(jpath, F_OK) == 0) { found_json = 1; break; }
+        }
+        closedir(bd);
+        if (!found_json) return 250;
     }
 
     snprintf(path, sizeof path, "rm -rf %s", tmp);
@@ -6966,6 +7102,7 @@ static int run_sdl2_ui(HostState *h) {
         fprintf(stderr, "vpod-host: SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
+    SDL_DisableScreenSaver();
     const char *win_title = h->store_build ? "Rockbox UI Simulator" : "vPod";
     SDL_Window *win = SDL_CreateWindow(win_title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                        WIN_W, WIN_H, SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALLOW_HIGHDPI);
@@ -7229,6 +7366,7 @@ static int run_sdl2_ui(HostState *h) {
     SDL_DestroyWindow(win);
     if (arrow_cursor) SDL_FreeCursor(arrow_cursor);
     if (move_cursor) SDL_FreeCursor(move_cursor);
+    SDL_EnableScreenSaver();
     SDL_Quit();
     return 0;
 }

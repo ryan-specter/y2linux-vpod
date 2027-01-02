@@ -21,9 +21,9 @@
   ],
   "renders": "captain-vee-vpod-captain/renders/VPOD-106/",
   "summary": {
-    "implemented": 12,
+    "implemented": 13,
     "missing": 1,
-    "partial": 12,
+    "partial": 11,
     "excluded-by-hardware": 2
   },
   "capabilities": [
@@ -184,9 +184,9 @@
     {
       "id": "C23",
       "label": "Fork backups",
-      "status": "partial",
-      "reason": "Rockbox/RockPod/PodBox bodies and fork picker present; per-host fork fingerprint/backup guard not implemented (macOS has it)",
-      "evidence": "platform/linux/README.md; platform/macos RockboxForkGuard (reference)"
+      "status": "implemented",
+      "reason": "fork_backup_guard copies .rockbox/.podbox/.rockpod into <drive>/.vpod-store/backups/<UTC stamp>/ with backup.json before installs and RepriseOS updates; verified in vpod-host --self-test",
+      "evidence": "platform/linux/vpod-host.c (fork_backup_guard); vpod-host --self-test"
     },
     {
       "id": "C24",

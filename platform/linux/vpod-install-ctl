@@ -657,6 +657,54 @@ def item_state(item: dict, installed: set[str], staged: dict[str, str],
     return "installed"
 
 
+def _store_display_name(name: str) -> str:
+    """Store builds display Doom as Freedoom (docs/BUNDLING.md)."""
+    if os.environ.get("VPOD_STORE_BUILD") == "1" and name.strip().lower() == "doom":
+        return "Freedoom"
+    return name
+
+
+def _unwrap_nested_zip(path: Path, td: str) -> Path:
+    """If path is a zip with no Manifest.plist and exactly one non-__MACOSX
+    nested .zip entry within MAX_ZIP, extract and return that inner zip."""
+    if not zipfile.is_zipfile(path):
+        return path
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            has_manifest = False
+            nested: list[zipfile.ZipInfo] = []
+            for m in zf.infolist():
+                if m.is_dir():
+                    continue
+                rel = m.filename.replace("\\", "/")
+                parts = rel.split("/")
+                if "__MACOSX" in parts or not _safe_member(rel):
+                    continue
+                base = parts[-1].lower()
+                if base == "manifest.plist":
+                    has_manifest = True
+                    break
+                if base.endswith(".zip") and m.file_size <= MAX_ZIP:
+                    nested.append(m)
+            if not has_manifest and len(nested) == 1:
+                inner = Path(td) / ".nested.zip"
+                with zf.open(nested[0], "r") as src, open(inner, "wb") as dst:
+                    total = 0
+                    while True:
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > MAX_ZIP:
+                            inner.unlink(missing_ok=True)
+                            raise RuntimeError("Nested game zip is larger than 128 MB.")
+                        dst.write(chunk)
+                return inner
+    except zipfile.BadZipFile:
+        return path
+    return path
+
+
 def cmd_list(kind: str) -> int:
     disk_env = os.environ.get("VPOD_DISK", "")
     disk = Path(disk_env) if disk_env else None
@@ -668,7 +716,7 @@ def cmd_list(kind: str) -> int:
         if want and want != "all" and item["kind"] != want:
             continue
         state = item_state(item, inst, stg, details)
-        name = item["name"].replace("\t", " ")
+        name = _store_display_name(item["name"]).replace("\t", " ")
         ver = item["version"].replace("\t", " ")
         print(f"{item['kind']}\t{item['id']}\t{name}\t{ver}\t{item['bytes']}\t{state}")
     return 0
@@ -682,7 +730,7 @@ def cmd_info(kind: str, item_id: str) -> int:
     stg = staged_ids()
     for item in load_catalog():
         if item["id"] == item_id and (not kind or item["kind"] == kind.lower()):
-            print(f"name\t{item['name']}")
+            print(f"name\t{_store_display_name(item['name'])}")
             print(f"version\t{item['version']}")
             print(f"author\t{item['author']}")
             print(f"description\t{item['description'].replace(chr(10), ' ')}")
@@ -964,7 +1012,8 @@ def _install_homebrew_zip(disk: Path, folder_mode: bool, base: str, kind: str, i
     group = "Games" if kind == "game" else "Apps"
     with tempfile.TemporaryDirectory(prefix="vpod-homebrew-") as td:
         root = Path(td)
-        with zipfile.ZipFile(payload, "r") as zf:
+        actual = _unwrap_nested_zip(payload, td)
+        with zipfile.ZipFile(actual, "r") as zf:
             for member in zf.infolist():
                 name = member.filename.replace("\\", "/")
                 if name.startswith("/") or ".." in name.split("/"):
@@ -1039,7 +1088,8 @@ def _install_clickwheel_zip(disk: Path, folder_mode: bool, base: str,
     Homebrew extension, as the Y2 installer does: clean manifest, no .sinf."""
     with tempfile.TemporaryDirectory(prefix="vpod-clickwheel-") as td:
         root = Path(td)
-        with zipfile.ZipFile(payload, "r") as zf:
+        actual = _unwrap_nested_zip(payload, td)
+        with zipfile.ZipFile(actual, "r") as zf:
             for member in zf.infolist():
                 name = member.filename.replace("\\", "/")
                 if name.startswith("/") or ".." in name.split("/"):
@@ -1155,117 +1205,119 @@ def _inspect_game_file(path: Path) -> dict:
     if not zipfile.is_zipfile(path):
         raise RuntimeError("That file is not a zip or .ipg game bundle.")
     try:
-        with zipfile.ZipFile(path, "r") as zf:
-            infos = zf.infolist()
-            if len(infos) > MAX_ENTRIES:
-                raise RuntimeError("That file has too many files inside it.")
-            expanded = 0
-            files: dict[str, int] = {}
-            seen: set[str] = set()
-            for member in infos:
-                raw = member.filename.replace("\\", "/")
-                if raw.endswith("/"):
-                    raw = raw.rstrip("/")
-                    if not raw:
-                        continue
-                if not _safe_member(raw):
-                    raise RuntimeError("That file has an unsafe path inside it.")
-                if (member.external_attr >> 16) & 0o170000 == 0o120000:
-                    raise RuntimeError("That file has a link inside it.")
-                expanded += member.file_size
-                if expanded > MAX_EXPANDED:
-                    raise RuntimeError("That file unpacks to more than 256 MB.")
-                low = raw.lower()
-                if low in seen:
-                    raise RuntimeError("That file holds two files with the same name.")
-                seen.add(low)
-                base = raw.rsplit("/", 1)[-1]
-                if base.lower().endswith(".sinf") or base.lower() == "manifest.plist.p7b":
-                    raise RuntimeError(
-                        "That game is encrypted. Only unencrypted zip and .ipg bundles can be installed from a file.")
-                if not member.is_dir():
-                    files[raw] = member.file_size
+        with tempfile.TemporaryDirectory(prefix="vpod-inspect-") as td:
+            zip_path = _unwrap_nested_zip(path, td)
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                infos = zf.infolist()
+                if len(infos) > MAX_ENTRIES:
+                    raise RuntimeError("That file has too many files inside it.")
+                expanded = 0
+                files: dict[str, int] = {}
+                seen: set[str] = set()
+                for member in infos:
+                    raw = member.filename.replace("\\", "/")
+                    if raw.endswith("/"):
+                        raw = raw.rstrip("/")
+                        if not raw:
+                            continue
+                    if not _safe_member(raw):
+                        raise RuntimeError("That file has an unsafe path inside it.")
+                    if (member.external_attr >> 16) & 0o170000 == 0o120000:
+                        raise RuntimeError("That file has a link inside it.")
+                    expanded += member.file_size
+                    if expanded > MAX_EXPANDED:
+                        raise RuntimeError("That file unpacks to more than 256 MB.")
+                    low = raw.lower()
+                    if low in seen:
+                        raise RuntimeError("That file holds two files with the same name.")
+                    seen.add(low)
+                    base = raw.rsplit("/", 1)[-1]
+                    if base.lower().endswith(".sinf") or base.lower() == "manifest.plist.p7b":
+                        raise RuntimeError(
+                            "That game is encrypted. Only unencrypted zip and .ipg bundles can be installed from a file.")
+                    if not member.is_dir():
+                        files[raw] = member.file_size
 
-            def read_manifest(rel: str) -> dict:
-                data = plistlib.loads(zf.read(rel))
-                if not isinstance(data, dict):
-                    raise RuntimeError("That game's Manifest.plist cannot be read.")
-                if data.get("DRM") is True:
-                    raise RuntimeError(
-                        "That game is encrypted. Only unencrypted zip and .ipg bundles can be installed from a file.")
-                return data
+                def read_manifest(rel: str) -> dict:
+                    data = plistlib.loads(zf.read(rel))
+                    if not isinstance(data, dict):
+                        raise RuntimeError("That game's Manifest.plist cannot be read.")
+                    if data.get("DRM") is True:
+                        raise RuntimeError(
+                            "That game is encrypted. Only unencrypted zip and .ipg bundles can be installed from a file.")
+                    return data
 
-            # RepriseOS homebrew package: one folder under Reprise/Games or Reprise/Apps.
-            roots = set()
-            package_shape = True
-            for f in files:
-                parts = f.split("/")
-                if len(parts) < 3 or parts[0] != "Reprise" or parts[1] not in ("Games", "Apps"):
-                    package_shape = False
-                    break
-                roots.add((parts[0], parts[1], parts[2]))
-            if package_shape and len(roots) == 1:
-                group, item_id = next(iter(roots))[1], next(iter(roots))[2]
-                if not _valid_game_id(item_id):
-                    raise RuntimeError("That package's name is not a valid game id.")
-                manifest_rel = f"Reprise/{group}/{item_id}/Manifest.plist"
-                if manifest_rel not in files:
-                    raise RuntimeError("That package has no Manifest.plist.")
-                data = read_manifest(manifest_rel)
-                guid = str(data.get("GUID") or "").strip()
-                version = str(data.get("Version") or "").strip()
-                listed = data.get("Files")
-                if guid != item_id or not version or not isinstance(listed, list):
-                    raise RuntimeError("That package does not match its Manifest.plist.")
-                prefix = f"Reprise/{group}/{item_id}/"
-                actual = {f[len(prefix):].lower(): size for f, size in files.items()
-                          if f != manifest_rel}
-                want: dict[str, int] = {}
-                for entry in listed:
-                    if not isinstance(entry, dict):
-                        raise RuntimeError("That package does not match its Manifest.plist.")
-                    p = str(entry.get("Path") or "")
-                    if not p or not _safe_member(p):
-                        raise RuntimeError("That package does not match its Manifest.plist.")
-                    want[p.lower()] = int(entry.get("Size") or 0)
-                if actual != want:
-                    raise RuntimeError("That package does not match its Manifest.plist.")
-                kind = "game" if group == "Games" else "app"
-                return {"kind": kind, "id": item_id,
-                        "name": _manifest_name(data) or item_id, "version": version}
-
-            # Unencrypted click-wheel bundle: Manifest.plist at the root or in one folder.
-            manifests = sorted(f for f in files if f.rsplit("/", 1)[-1].lower() == "manifest.plist")
-            if not manifests:
-                raise RuntimeError("No Manifest.plist found. That file is not a game bundle.")
-            bundle = manifests[0].rsplit("/", 1)[0] if "/" in manifests[0] else ""
-            if bundle and any(not f.startswith(bundle + "/") for f in files):
-                raise RuntimeError("That file is not a game bundle.")
-            if bundle.count("/") > 0:
-                raise RuntimeError("That file is not a game bundle.")
-            data = read_manifest(manifests[0])
-            classic = None
-            platforms = data.get("Platforms")
-            if isinstance(platforms, list):
-                for entry in platforms:
-                    if isinstance(entry, dict) and entry.get("PlatformID") == 3:
-                        classic = entry
+                # RepriseOS homebrew package: one folder under Reprise/Games or Reprise/Apps.
+                roots = set()
+                package_shape = True
+                for f in files:
+                    parts = f.split("/")
+                    if len(parts) < 3 or parts[0] != "Reprise" or parts[1] not in ("Games", "Apps"):
+                        package_shape = False
                         break
-            elif data.get("PlatformID") == 3:
-                classic = data
-            exe = str((classic or {}).get("ExecutablePath") or data.get("ExecutablePath") or "").strip()
-            if classic is None or not exe:
-                raise RuntimeError("That game bundle has no iPod classic executable.")
-            exe_rel = f"{bundle}/{exe}" if bundle else exe
-            if exe_rel not in files:
-                raise RuntimeError("That game bundle is missing its executable.")
-            guid = str(data.get("GUID") or "").strip()
-            safe = re.sub(r"[^A-Za-z0-9._-]", "_", guid) if guid else ""
-            if not safe or safe in (".", "..") or len(safe) > 48:
-                safe = re.sub(r"[^A-Za-z0-9._-]", "_", path.stem) or "game"
-            name = _manifest_name(data) or path.stem
-            version = str(data.get("Version") or "").strip() or "1.0"
-            return {"kind": "clickwheel", "id": safe, "name": name, "version": version}
+                    roots.add((parts[0], parts[1], parts[2]))
+                if package_shape and len(roots) == 1:
+                    group, item_id = next(iter(roots))[1], next(iter(roots))[2]
+                    if not _valid_game_id(item_id):
+                        raise RuntimeError("That package's name is not a valid game id.")
+                    manifest_rel = f"Reprise/{group}/{item_id}/Manifest.plist"
+                    if manifest_rel not in files:
+                        raise RuntimeError("That package has no Manifest.plist.")
+                    data = read_manifest(manifest_rel)
+                    guid = str(data.get("GUID") or "").strip()
+                    version = str(data.get("Version") or "").strip()
+                    listed = data.get("Files")
+                    if guid != item_id or not version or not isinstance(listed, list):
+                        raise RuntimeError("That package does not match its Manifest.plist.")
+                    prefix = f"Reprise/{group}/{item_id}/"
+                    actual = {f[len(prefix):].lower(): size for f, size in files.items()
+                              if f != manifest_rel}
+                    want: dict[str, int] = {}
+                    for entry in listed:
+                        if not isinstance(entry, dict):
+                            raise RuntimeError("That package does not match its Manifest.plist.")
+                        p = str(entry.get("Path") or "")
+                        if not p or not _safe_member(p):
+                            raise RuntimeError("That package does not match its Manifest.plist.")
+                        want[p.lower()] = int(entry.get("Size") or 0)
+                    if actual != want:
+                        raise RuntimeError("That package does not match its Manifest.plist.")
+                    kind = "game" if group == "Games" else "app"
+                    return {"kind": kind, "id": item_id,
+                            "name": _manifest_name(data) or item_id, "version": version}
+
+                # Unencrypted click-wheel bundle: Manifest.plist at the root or in one folder.
+                manifests = sorted(f for f in files if f.rsplit("/", 1)[-1].lower() == "manifest.plist")
+                if not manifests:
+                    raise RuntimeError("No Manifest.plist found. That file is not a game bundle.")
+                bundle = manifests[0].rsplit("/", 1)[0] if "/" in manifests[0] else ""
+                if bundle and any(not f.startswith(bundle + "/") for f in files):
+                    raise RuntimeError("That file is not a game bundle.")
+                if bundle.count("/") > 0:
+                    raise RuntimeError("That file is not a game bundle.")
+                data = read_manifest(manifests[0])
+                classic = None
+                platforms = data.get("Platforms")
+                if isinstance(platforms, list):
+                    for entry in platforms:
+                        if isinstance(entry, dict) and entry.get("PlatformID") == 3:
+                            classic = entry
+                            break
+                elif data.get("PlatformID") == 3:
+                    classic = data
+                exe = str((classic or {}).get("ExecutablePath") or data.get("ExecutablePath") or "").strip()
+                if classic is None or not exe:
+                    raise RuntimeError("That game bundle has no iPod classic executable.")
+                exe_rel = f"{bundle}/{exe}" if bundle else exe
+                if exe_rel not in files:
+                    raise RuntimeError("That game bundle is missing its executable.")
+                guid = str(data.get("GUID") or "").strip()
+                safe = re.sub(r"[^A-Za-z0-9._-]", "_", guid) if guid else ""
+                if not safe or safe in (".", "..") or len(safe) > 48:
+                    safe = re.sub(r"[^A-Za-z0-9._-]", "_", path.stem) or "game"
+                name = _manifest_name(data) or path.stem
+                version = str(data.get("Version") or "").strip() or "1.0"
+                return {"kind": "clickwheel", "id": safe, "name": name, "version": version}
     except zipfile.BadZipFile:
         raise RuntimeError("That file is not a zip or .ipg game bundle.") from None
     except plistlib.InvalidFileException:

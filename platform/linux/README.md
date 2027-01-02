@@ -206,6 +206,16 @@ reaching the guest.
   iPod Classic with the stock firmware.
 - `EVENT_BACKLIGHT` keeps desktop simulated backlight at 100% and draws a
   `BACKLIGHT LOW` hint when guest backlight is `<= 8/32`.
+- `EVENT_CLICKER` (kind 8) gates ring wheel scroll while the guest piezo
+  clicker is off; buttons keep working.
+- SDL2 builds call `SDL_DisableScreenSaver()` at launch and
+  `SDL_EnableScreenSaver()` on exit so the guest's idle frame stays visible.
+- `fork_backup_guard()` copies `.rockbox`, `.podbox`, and `.rockpod` into
+  `<drive>/.vpod-store/backups/<UTC stamp>/` with `backup.json` before
+  `--apply` and `--update-reprise`.
+- `vpod-install-ctl` unwraps single-level nested game `.zip` containers
+  (ignoring `__MACOSX`) to `Reprise/Games/<id>/Manifest.plist`, and renames
+  `Doom` to `Freedoom` when `VPOD_STORE_BUILD=1`.
 
 ## Toolbar, trackpad wheel mode and touch screens
 
