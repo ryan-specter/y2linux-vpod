@@ -1,0 +1,19 @@
+id = "credits-help"
+name = "Help / Credits"
+description = "RepriseOS Help / Credits under CFW Info: short help lines and the credits for RepriseOS and vPod, on CFW Info's own text page and pane. Works on iPod Classic and the Y2."
+version = "0.3.0"
+author = "Ryan Specter"
+license = "GPL-3.0-only"
+repository = "https://github.com/ryan-specter/y2linux-vpod"
+api = "2.12"
+stability = "beta"
+category = "system"
+
+[[module]]
+name = "main"
+trigger = "always"
+
+[[asset]]
+name = "settings-info"
+file = "assets/settings-info.png"
+kind = "icon"
