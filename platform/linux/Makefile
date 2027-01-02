@@ -33,7 +33,7 @@ RUNNER_SRCS := acc.c armemu.c cable.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c 
 	dev_dma.c dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c \
 	dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c hle.c hostprof.c \
 	image_patch.c interp.c jit.c jobs.c machine.c main.c media.c privtrap.c \
-	pv.c rb_root.c s5l8702.c uartc.c usb_bridge.c usb_bridge_dwc2.c \
+	pv.c rb_root.c s5l8702.c alac.c uartc.c usb_bridge.c usb_bridge_dwc2.c \
 	usb_classic.c usb_role.c vcpu.c vdisk.c video.c vpu.c
 RUNNER_CFLAGS := $(CFLAGS) -D_FILE_OFFSET_BITS=64 -I$(RUNNER_DIR)
 RUNNER_LIBS := -lpthread -lm
@@ -95,6 +95,7 @@ test: vpod-host
 	VPOD_THEME=dark ./vpod-host --self-test
 	sh test-get-more.sh
 	sh test-wave1.sh
+	VPOD_INSTALL_CTL=$(CURDIR)/vpod-install-ctl sh $(ROOT)/tools/test-install-progress.sh
 	VPOD_STORE_BUILD=1 ./vpod-host --self-test
 
 clean:
