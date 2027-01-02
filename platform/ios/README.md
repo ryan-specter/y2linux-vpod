@@ -251,8 +251,11 @@ bundles only open-source Rockbox and uses the manual firmware/game importers.
 
 ## vPod Play
 
-Controls has a **vPod Play > Game Shelf…** entry. The same RepriseOS guest and
-`play-launcher` extension the Mac, web and Android hosts use power it:
+vPod Play is its own app/variety (`VPOD_PLAY=1` build): only that build has
+the **vPod Play > Game Shelf…** entry in Controls; the regular vPod app has no
+vPod Play menu item and its games live under **Get More**. The same RepriseOS
+guest and `play-launcher` extension the Mac, web and Android hosts use power
+the shelf:
 
 - The shelf lists installed `Reprise/Games` bundles with their icon/artwork
   (`iTunesArtwork`), name, version, developer/publisher, release date and
@@ -262,8 +265,10 @@ description from `Manifest.plist`, `iTunesMetaData` and the bundled
   homebrew games, with local unencrypted zip/`.ipg` import. Selecting a game
   installs it if needed, stages the one-shot `play-launcher` request, stops
 the guest and boots RepriseOS straight into the game.
-- Store builds offer only local game file import and never online catalog or
-  update downloads.
+- Plain store builds offer only local game file import and never online
+  catalog or update downloads; store-play builds (`VPOD_PLAY=1
+  VPOD_STORE_BUILD=1`) list RepriseOS homebrew games only, with click-wheel
+  games from a file.
 
 The guest runs in full-screen mode. Reopening **Game Shelf…** returns to the
 shelf; iOS does not receive an automatic game-exit event from the shared

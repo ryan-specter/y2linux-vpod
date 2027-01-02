@@ -767,11 +767,17 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
         if !isStoreBuild {
             getMore.append(item("Update RepriseOS & Extensions…", "arrow.triangle.2.circlepath") { [unowned self] in openRepriseUpdate() })
         }
-        return [
+        var menus: [UIMenuElement] = [
             UIMenu(title: "System", image: UIImage(systemName: "ipod"), children: systemMenu),
-            UIMenu(title: "vPod Play", image: UIImage(systemName: "gamecontroller"), children: [
-                item("Game Shelf…", "square.grid.2x2") { [unowned self] in openPlay() },
-            ]),
+        ]
+        #if VPOD_PLAY
+        // vPod Play is its own app/variety: the regular vPod app has no
+        // vPod Play menu item (games live under Get More).
+        menus.append(UIMenu(title: "vPod Play", image: UIImage(systemName: "gamecontroller"), children: [
+            item("Game Shelf…", "square.grid.2x2") { [unowned self] in openPlay() },
+        ]))
+        #endif
+        menus.append(contentsOf: [
             UIMenu(title: "Get More", image: UIImage(systemName: "square.grid.2x2"), children: getMore),
             UIMenu(title: "Calendars", image: UIImage(systemName: "calendar"), children: [
                 item("Sync Calendar", "calendar") { [unowned self] in openCalendarSync() },
@@ -802,7 +808,8 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
             UIMenu(title: "Developer", image: UIImage(systemName: "hammer"), children: [
                 item("Install Firmware Files") { [unowned self] in pick([.data], firmware: true) },
             ]),
-        ]
+        ])
+        return menus
     }
 
     private var getMore: VpodGetMoreController?
