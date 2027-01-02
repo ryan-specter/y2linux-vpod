@@ -48,5 +48,16 @@ public final class SystemsTest {
         check(!VpodSystems.storeFlavour(java.util.Arrays.asList("reprise.bin", "osos.bin")),
               "sideload assets are not store flavour");
         check(!VpodSystems.storeFlavour(null), "null asset list is not store flavour");
+
+        // vPod Play: RepriseOS boots internally, store or not; Rockbox stays the plain store default.
+        check(VpodSystems.defaultFile(true, false).equals("rockbox.bin"), "store boots Rockbox");
+        check(VpodSystems.defaultFile(true, true).equals("reprise.bin"), "Play store boots RepriseOS");
+        check(VpodSystems.defaultFile(false, true).equals("reprise.bin"), "direct Play boots RepriseOS");
+        check(VpodSystems.storeImportRequired(true, false), "plain store needs the user's reprise.bin");
+        check(!VpodSystems.storeImportRequired(true, true), "Play store uses the bundled RepriseOS");
+        check(VpodSystems.playFlavour(java.util.Arrays.asList("play.flavour", "reprise.bin")),
+              "play marker asset means vPod Play");
+        check(!VpodSystems.playFlavour(java.util.Arrays.asList("store.flavour")), "store marker is not Play");
+        check(!VpodSystems.playFlavour(null), "null asset list is not Play");
     }
 }
