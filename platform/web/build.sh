@@ -115,6 +115,13 @@ PY
 # with an empty library and the user fills the drive by dragging files in.
 mkdir -p "$out/demo-store/iPod_Control/iTunes" "$out/demo-store/iPod_Control/Music" "$out/demo-store/Reprise/Extensions"
 cp "$root/firmware/guest/classic-2.0.5/extensions/"*.rvx "$out/demo-store/Reprise/Extensions/" 2>/dev/null || true
+# The identity + firmware files the guest expects on a real drive: the
+# harness drive that booted cleanly at 20:56Z carried exactly these two
+# beyond the extensions — without Preferences the guest's drive-identity
+# scan faults ~20 s in (unmapped read 0xea00002a, software reset).
+mkdir -p "$out/demo-store/iPod_Control/Device" "$out/demo-store/Reprise/Firmware"
+cp "$root/firmware/poc/Preferences.seed" "$out/demo-store/iPod_Control/Device/Preferences"
+cp "$root/firmware/guest/classic-2.0.5/reprise.bin" "$out/demo-store/Reprise/Firmware/reprise.bin"
 python3 - "$out/demo-store" <<'PY'
 import json, os, sys
 root = sys.argv[1]
