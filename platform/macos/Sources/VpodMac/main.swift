@@ -758,30 +758,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             showGetMoreAlert("Get More needs iPod Classic", "Start iPod Classic with RepriseOS and unmount the Finder drive first.")
             return
         }
-        bridge.fetchCatalog { [weak self] rows in
+        // Re-fetch the remote catalog first so newly listed RepriseOS homebrew
+        // games show up without waiting for the cache TTL.
+        bridge.fetchCatalog(forceRefresh: true) { [weak self] rows in
             guard let self else { return }
-            guard !rows.isEmpty else {
-                self.showGetMoreAlert("The catalog is empty", "Check the network connection and try again.")
-                return
-            }
             let menu = NSMenu(title: "Get More")
             menu.addItem(withTitle: "Choose an item to install or remove it", action: nil, keyEquivalent: "")
-            for (kind, title) in [("clickwheel", "Click-wheel Games"), ("game", "Games"), ("app", "Apps"), ("extension", "Extensions")] {
+            for (kind, title) in [("game", "Games"), ("app", "Apps"), ("extension", "Extensions")] {
                 let sub = NSMenu(title: title)
-                for row in rows where row[0] == kind {
-                    let item = NSMenuItem(title: self.getMoreTitle(row), action: #selector(self.getMoreChosen(_:)), keyEquivalent: "")
-                    item.target = self
-                    item.representedObject = row
-                    item.state = (row[5] == "installed" || row[5] == "update") ? .on : .off
-                    sub.addItem(item)
-                }
-                // The Games submenu also installs a local unencrypted zip or
-                // .ipg game bundle, beside the RepriseOS homebrew games.
                 if kind == "game" {
+                    // One combined games list: RepriseOS homebrew games and
+                    // click-wheel archive games sorted together by name.
+                    let games = rows.filter { $0[0] == "game" || $0[0] == "clickwheel" }
+                        .sorted { $0[2].localizedCaseInsensitiveCompare($1[2]) == .orderedAscending }
+                    for row in games {
+                        let item = NSMenuItem(title: self.getMoreTitle(row), action: #selector(self.getMoreChosen(_:)), keyEquivalent: "")
+                        item.target = self
+                        item.representedObject = row
+                        item.state = (row[5] == "installed" || row[5] == "update") ? .on : .off
+                        sub.addItem(item)
+                    }
+                    if games.isEmpty {
+                        let note = NSMenuItem(title: "The catalog could not be reached — check the network connection", action: nil, keyEquivalent: "")
+                        note.isEnabled = false
+                        sub.addItem(note)
+                    }
                     if !sub.items.isEmpty { sub.addItem(.separator()) }
+                    // Games > Install from File… is always offered, and is
+                    // the fallback when the catalog cannot be reached.
                     let pick = NSMenuItem(title: "Install from File…", action: #selector(self.getMoreInstallFromFile(_:)), keyEquivalent: "")
                     pick.target = self
                     sub.addItem(pick)
+                } else {
+                    for row in rows where row[0] == kind {
+                        let item = NSMenuItem(title: self.getMoreTitle(row), action: #selector(self.getMoreChosen(_:)), keyEquivalent: "")
+                        item.target = self
+                        item.representedObject = row
+                        item.state = (row[5] == "installed" || row[5] == "update") ? .on : .off
+                        sub.addItem(item)
+                    }
                 }
                 guard !sub.items.isEmpty else { continue }
                 menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = sub

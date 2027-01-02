@@ -165,6 +165,26 @@ out=$($ctl --list extension)
 echo "$out" | grep -q '^extension	alpha	Alpha	2.0	13	installed$'
 echo "ok   apply installs the update and the state becomes installed"
 
+# ---- update-all refreshes the catalog; offline keeps cached rows ----
+python3 - "$tmp/net/hb-cat.json" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+d = json.loads(p.read_text())
+d["entries"].append({"id": "fresh", "name": "Fresh Homebrew", "kind": "game",
+                     "version": "0.1",
+                     "package": {"url": "file:///nonexistent/fresh.zip", "size": 10}})
+p.write_text(json.dumps(d))
+PY
+$ctl --update-all | grep -q '^ok$'
+out=$($ctl --list game)
+echo "$out" | grep -q '^game	fresh	Fresh Homebrew	0.1	10	-$' || { echo "$out"; echo "FAIL: update-all did not pick up the newly listed homebrew game" >&2; exit 1; }
+echo "ok   update-all picks up newly listed RepriseOS homebrew games"
+VPOD_REPRISE_HB_CATALOG="$tmp/net/missing.json" $ctl --update-all >/dev/null
+out=$($ctl --list game)
+echo "$out" | grep -q '^game	fresh	Fresh Homebrew	' || { echo "$out"; echo "FAIL: offline refresh dropped cached homebrew rows" >&2; exit 1; }
+echo "ok   offline refresh keeps cached homebrew rows"
+
 # ---- inspect-file acceptance and refusals ---------------------------------
 $ctl --inspect-file "$tmp/demo.zip" | grep -q '^ok	game	demo	Demo Game$'
 $ctl --inspect-file "$tmp/calc.zip" | grep -q '^ok	app	calc	Calc$'

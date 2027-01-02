@@ -10,7 +10,7 @@ runner="$root/firmware/runner"
 out="$here/.node"
 fw="${VPOD_WEB_OSOS:-$root/firmware/guest/classic-2.0.5/osos.bin}"
 
-sources="acc.c armemu.c cable.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c hle.c hostprof.c image_patch.c interp.c jit.c jobs.c machine.c main.c media.c privtrap.c pv.c rb_root.c s5l8702.c uartc.c usb_bridge_stub.c usb_bridge_dwc2.c usb_classic.c usb_role.c vcpu.c vdisk.c video.c"
+sources="acc.c armemu.c cable.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c hle.c hostprof.c image_patch.c interp.c jit.c jobs.c machine.c main.c media.c privtrap.c pv.c rb_root.c s5l8702.c alac.c uartc.c usb_bridge_stub.c usb_bridge_dwc2.c usb_classic.c usb_role.c vcpu.c vdisk.c video.c"
 flags='-O1 -std=gnu99 -D_FILE_OFFSET_BITS=64 -D"__builtin___clear_cache(a,b)=((void)0)" -I.'
 link='-sINITIAL_MEMORY=536870912 -sALLOW_MEMORY_GROWTH=0 -sENVIRONMENT=node -sNODERAWFS=1 -sINVOKE_RUN=1 -sEXPORTED_FUNCTIONS=_main,_malloc,_free'
 
