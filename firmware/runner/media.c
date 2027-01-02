@@ -35,6 +35,7 @@
 
 struct media_dir { uint32_t cluster; char path[NAME_LEN]; };
 struct media_movie { uint32_t cluster; char path[NAME_LEN]; };
+struct media_track { uint32_t cluster; char path[NAME_LEN]; };
 
 static struct {
     int mbr;                    /* the partition table is known */
@@ -55,6 +56,10 @@ static struct {
     int ndirs, cap_dirs;
     struct media_movie *movies; /* the movie files seen so far */
     int nmovies, cap_movies;
+    struct media_track *tracks; /* the audio files seen so far */
+    int ntracks, cap_tracks;
+    char opened_track[NAME_LEN]; /* the track the guest opened, volume path */
+    int track_serial;           /* track opens since the start */
     char opened[NAME_LEN];      /* the movie file the guest read, volume path */
     int serial;                 /* movie-file reads since the start */
     int select_serial;          /* the serial when the guest last selected */
@@ -179,6 +184,18 @@ static int is_movie(const char *name) {
     return !strcasecmp(dot, ".m4v") || !strcasecmp(dot, ".mp4") || !strcasecmp(dot, ".mov");
 }
 
+/* Audio files the guest streams from the same Music tree. A track is the
+ * file a player opens to decode, so the first read of its first cluster is
+ * the guest starting it, exactly like a movie. */
+static int is_audio(const char *name) {
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot == name) return 0;
+    return !strcasecmp(dot, ".mp3") || !strcasecmp(dot, ".m4a") ||
+           !strcasecmp(dot, ".aac") || !strcasecmp(dot, ".wav") ||
+           !strcasecmp(dot, ".aif") || !strcasecmp(dot, ".aiff") ||
+           !strcasecmp(dot, ".m4b") || !strcasecmp(dot, ".alac");
+}
+
 /* The 8.3 name of a directory entry, with its case flags, or "" when the
  * entry is the dot entry or a volume label. */
 static void sfn_name(const uint8_t *e, char *out, size_t len) {
@@ -247,6 +264,16 @@ static int grow_movies(void) {
     return 0;
 }
 
+static int grow_tracks(void) {
+    if (m.ntracks < m.cap_tracks) return 0;
+    int cap = m.cap_tracks ? m.cap_tracks * 2 : 64;
+    struct media_track *p = realloc(m.tracks, (size_t)cap * sizeof *p);
+    if (!p) return -1;
+    m.tracks = p;
+    m.cap_tracks = cap;
+    return 0;
+}
+
 static void add_dir(uint32_t cluster, const char *parent, const char *name) {
     char path[NAME_LEN];
     snprintf(path, sizeof path, "%s%s%s", parent[0] ? parent : "", parent[0] ? "/" : "", name);
@@ -267,6 +294,17 @@ static void add_movie(uint32_t cluster, const char *dir, const char *name) {
     m.movies[m.nmovies].cluster = cluster;
     snprintf(m.movies[m.nmovies].path, sizeof m.movies[0].path, "%s", path);
     m.nmovies++;
+}
+
+static void add_track(uint32_t cluster, const char *dir, const char *name) {
+    char path[NAME_LEN];
+    snprintf(path, sizeof path, "%s%s%s", dir[0] ? dir : "", dir[0] ? "/" : "", name);
+    for (int i = 0; i < m.ntracks; i++)
+        if (!strcmp(m.tracks[i].path, path)) return;
+    if (grow_tracks() < 0) return;
+    m.tracks[m.ntracks].cluster = cluster;
+    snprintf(m.tracks[m.ntracks].path, sizeof m.tracks[0].path, "%s", path);
+    m.ntracks++;
 }
 
 /* The next cluster of c from a FAT sector the guest read, or 0 when the
@@ -338,6 +376,7 @@ static void scan_dir(const uint8_t *s, const struct media_dir *dir) {
         uint32_t cluster = ((uint32_t)le16(e + 20) << 16) | le16(e + 26);
         if (e[11] & 0x10) add_dir(cluster, dir->path, name);
         else if (is_movie(name)) add_movie(cluster, dir->path, name);
+        else if (is_audio(name)) add_track(cluster, dir->path, name);
     }
 }
 
@@ -418,16 +457,32 @@ void media_disk_read(uint64_t lba, uint32_t n, const uint8_t *buf) {
                     again ? "re-read" : "read", m.opened, host);
             break;
         }
+        for (int v = 0; v < m.ntracks; v++) {
+            if (m.tracks[v].cluster != cluster) continue;
+            m.track_serial++;
+            snprintf(m.opened_track, sizeof m.opened_track, "%s", m.tracks[v].path);
+            fprintf(stderr, "media: the guest opened track %s\n", m.opened_track);
+            break;
+        }
     }
 }
 
 void media_init(void) {
     free(m.dirs);
     free(m.movies);
+    free(m.tracks);
     memset(&m, 0, sizeof m);
 }
 
 int media_serial(void) { return m.serial; }
+
+int media_track_serial(void) { return m.track_serial; }
+
+int media_track_path(char *out, size_t out_len) {
+    if (!m.track_serial || !m.opened_track[0] || !out_len) return -1;
+    snprintf(out, out_len, "%s", m.opened_track);
+    return 0;
+}
 
 void media_select(const char *payload) {
     const char *p = payload ? payload : "";
