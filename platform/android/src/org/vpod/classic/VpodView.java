@@ -111,6 +111,14 @@ public class VpodView extends View {
     // Fresh placement after the reposition window closed: the first angle
     // reading aligns the virtual finger with this new touch's own position.
     private boolean freshWheel;
+    // A re-place's landing, emitted as the swept packets a fast finger would
+    // produce (landSweepDeg): one packet per step, LAND_SWEEP_MS apart, until
+    // the wheel reaches the landing or the finger lifts. The guest's wheel
+    // driver acts on movement between consecutive touch packets, so the whole
+    // landing as one packet re-anchors the wheel without it ever turning.
+    private float[] landSweepSteps;
+    private int landSweepIndex;
+    private final Runnable landSweepTick = this::landSweepStep;
     // True while the active gesture is the off-wheel free scroll (any layout:
     // display-only wheel, the portrait fascia's screen area, a 240p panel) —
     // it drives the model instead of the raw fascia-wheel phase.
@@ -638,6 +646,50 @@ public class VpodView extends View {
         return 4;                                   // Prev
     }
 
+    /** Start a re-place landing: a landing of at most one wheel position goes
+     * out as the single re-touch packet; anything bigger is swept towards the
+     * landing, one packet per step, so the guest sees the wheel turn to where
+     * the finger now sits. */
+    private void startLandSweep(float deltaDeg) {
+        cancelLandSweep();
+        float[] steps = VpodWheelInput.landSweepDeg(deltaDeg);
+        if (steps.length <= 1) {
+            if (steps.length == 1 && steps[0] != 0f) wheel.land(steps[0]);
+            emitPhaseWheelPos();
+            return;
+        }
+        landSweepSteps = steps;
+        landSweepIndex = 0;
+        landSweepStep(); // the first packet at once, the rest paced
+    }
+
+    /** One landing-sweep packet: land the next step on the held phase and send
+     * its position, then pace the next one. Stops if the finger lifted (the
+     * wheel freezes where the sweep got to, like a finger lifting mid-gesture)
+     * and after the last step. */
+    private void landSweepStep() {
+        float[] steps = landSweepSteps;
+        if (steps == null || !wheel.isTouched()) {
+            landSweepSteps = null;
+            return;
+        }
+        wheel.land(steps[landSweepIndex++]);
+        emitPhaseWheelPos();
+        if (landSweepIndex < steps.length) {
+            postDelayed(landSweepTick, VpodWheelInput.LAND_SWEEP_MS);
+        } else {
+            landSweepSteps = null;
+        }
+    }
+
+    /** Drop a running landing sweep: the finger lifted, a new gesture started,
+     * or the host went away. */
+    private void cancelLandSweep() {
+        if (landSweepSteps == null) return;
+        removeCallbacks(landSweepTick);
+        landSweepSteps = null;
+    }
+
     private void emitPhaseWheelPos() {
         float phaseDeg = freeScroll ? wheel.phaseDeg() : virtualPhaseDeg;
         int pos = Math.round(phaseDeg / 3f) % 120;
@@ -765,6 +817,7 @@ public class VpodView extends View {
         keys(holdOn ? "L" : "U"); // the runner's lock and unlock; 'H' toggles
         if (holdOn && wheelTracking) {
             MainActivity.nativeWheelLift();
+            cancelLandSweep();
             wheelTracking = false;
             wheel.forceRest(); // the staged cue settles away at once
         }
@@ -836,6 +889,7 @@ public class VpodView extends View {
                 dynCx = x;
                 dynCy = y;
                 lastSentWheelPos = -1;
+                cancelLandSweep(); // a new gesture owns the wheel from here
                 long nowMs = SystemClock.uptimeMillis();
                 boolean reposition = wheel.inRepositionWindow(nowMs);
                 if (!reposition) {
@@ -853,15 +907,20 @@ public class VpodView extends View {
                     // wheel centre, relative to the angle the finger left at,
                     // applied to the held phase (a touch placed left of a
                     // Next-position finger lands at Prev). Never an arbitrary
-                    // reset. The cue stays anchored where the finger lifted:
-                    // the ghost dot on it is what the next placement lands
+                    // reset. The landing is swept, not teleported: the guest's
+                    // wheel driver acts on movement between consecutive touch
+                    // packets, so one packet with the whole jump re-anchors it
+                    // without the wheel ever turning (headless runner probe,
+                    // 2027-01-02: one packet never scrolls, swept packets do).
+                    // The cue stays anchored where the finger lifted: the
+                    // ghost dot on it is what the next placement lands
                     // relative to.
                     freshWheel = false;
                     if (!Float.isNaN(restAngle)) {
-                        float delta = VpodWheelInput.landDelta(x, y, restCx, restCy, restAngle, dp(5));
-                        if (delta != 0f) wheel.land(delta);
+                        startLandSweep(VpodWheelInput.landDelta(x, y, restCx, restCy, restAngle, dp(5)));
+                    } else {
+                        emitPhaseWheelPos(); // registers the re-touch at the held position
                     }
-                    emitPhaseWheelPos(); // registers the re-touch at the landed position
                 } else {
                     freshWheel = true;
                     updateOffsetCuePosition(x, y);
@@ -989,6 +1048,7 @@ public class VpodView extends View {
                     long upMs = SystemClock.uptimeMillis();
                     long dt = upMs - downAt;
                     boolean isUp = (e.getActionMasked() == MotionEvent.ACTION_UP);
+                    cancelLandSweep(); // a lift mid-sweep freezes the wheel where it got to
                     if (lastSentWheelPos >= 0) {
                         MainActivity.nativeWheelLift();
                         lastSentWheelPos = -1;

@@ -23,6 +23,7 @@ public final class VpodWheelInputTest {
         pulseTailGuard();
         midFadeReplaceContinues();
         landingDeltaPure();
+        landingSweepPackets();
         placementAbsolute();
         forceRest();
         System.out.println("VpodWheelInputTest: all checks passed");
@@ -303,6 +304,44 @@ public final class VpodWheelInputTest {
                 "landing takes the shortest jump across the 0/360 seam");
         float half = VpodWheelInput.landDelta(100, 160, 100, 100, 0f, 5f);
         checkNear(Math.abs(half), 180f, 0.01f, "half-turn landing normalizes to 180");
+    }
+
+    // A re-placed finger's landing reaches the guest as a swept gesture, not
+    // one teleporting position: the guest's wheel driver acts on the movement
+    // it sees between consecutive touch packets and re-bases on a touch's
+    // first packet, so a landing delivered as a single packet re-anchors the
+    // wheel without the wheel ever turning (measured on the headless runner:
+    // one packet never scrolls, two or more swept packets do). The sweep
+    // covers the whole landing in steps a fast real finger could cross, and a
+    // landing smaller than one wheel position stays a single packet because
+    // it does not move the wheel a whole position.
+    private static void landingSweepPackets() {
+        float[] half = VpodWheelInput.landSweepDeg(-180f);
+        check(half.length >= 2, "a half-turn landing is more than one packet");
+        float sum = 0f;
+        for (float s : half) {
+            check(Math.abs(s) <= VpodWheelInput.LAND_STEP_DEG + 0.01f,
+                    "no landing packet crosses more than one fast finger step");
+            sum += s;
+        }
+        checkNear(sum, -180f, 0.01f, "the sweep ends exactly at the landing");
+        for (int i = 1; i < half.length; i++) {
+            check(Math.signum(half[i]) == Math.signum(half[0]),
+                    "the sweep turns one way, like a finger does");
+        }
+
+        float[] wrap = VpodWheelInput.landSweepDeg(200f);
+        sum = 0f;
+        for (float s : wrap) sum += s;
+        checkNear(sum, -160f, 0.01f, "a landing past the seam takes the shortest way round");
+        check(wrap.length >= 2, "the shortest way round is still swept");
+
+        check(VpodWheelInput.landSweepDeg(0f).length == 1,
+                "a same-spot re-place is the single re-touch packet it always was");
+        check(VpodWheelInput.landSweepDeg(2f).length == 1,
+                "a landing under one wheel position rides the re-touch packet");
+        check(VpodWheelInput.landSweepDeg(4f).length >= 2,
+                "a landing past one wheel position is swept so the guest sees it");
     }
 
     // A fresh placement reports its own absolute position around the fixed

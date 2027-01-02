@@ -201,7 +201,9 @@ On Android 11 and later the app asks once for all-files access to use
   same remembered wheel as the square-screen mode: a lift holds the placement
   for a 1500 ms reposition window (ghost dot on the cue marks what the next
   placement lands relative to, staged fades past it), a re-place inside the
-  window lands where the finger sits on the remembered wheel, and past the
+  window lands where the finger sits on the remembered wheel — swept onto the
+  guest's wheel in the small fast packets a real finger crosses, so the
+  landing turns the wheel instead of silently re-anchoring it — and past the
   window the next placement starts fresh at its own angle.
 - **Legacy 240p (`minDim <= 240`):** unscaled 1:1 320x240 panel, zero chrome,
   full-screen wheel.

@@ -49,6 +49,20 @@ final class VpodWheelInput {
     static final long RUNNER_LIFT_TAIL_MS = 120;
     /** Tracked velocity below this is at rest. */
     static final float REST_VELOCITY_DPS = 4f;
+    /** Largest arc one landing-sweep packet covers. A real finger re-placing
+     * itself crosses the wheel in small fast steps, and the guest's wheel
+     * driver acts on the movement it sees between consecutive touch packets:
+     * a landing delivered as one teleporting position is read and re-based
+     * without the wheel ever turning. Steps stay inside what a fast finger
+     * sweeps between two samples. */
+    static final float LAND_STEP_DEG = 45f;
+    /** One wheel position in degrees (120 positions round the wheel). A
+     * landing smaller than this does not move the wheel a whole position, so
+     * it rides the single re-touch packet. */
+    static final float WHEEL_POS_DEG = 3f;
+    /** Pace of the landing sweep's packets, close to a fast finger's sample
+     * rate on the glass. */
+    static final long LAND_SWEEP_MS = 20;
 
     private float phaseDeg;          // virtual finger position on the wheel, [0, 360)
     private boolean touched;         // finger on the glass
@@ -133,6 +147,23 @@ final class VpodWheelInput {
         float ra = (float) Math.atan2(rdx, -rdy); // 0 = top, +CW, same as the view
         float d = (ra - restAngle) * 180f / (float) Math.PI;
         return ((d % 360f) + 540f) % 360f - 180f;
+    }
+
+    /** A re-placed finger's landing, divided into the packets a fast sweeping
+     * finger would produce: equal steps along the shortest way from the lift
+     * position to the landing, each at most `LAND_STEP_DEG`, in order, summing
+     * to the shortest landing delta. A landing of at most one wheel position
+     * comes back as the single step it is — it does not move the wheel a whole
+     * position, so the re-touch packet carries it alone. Pure, so the view's
+     * paced emission and the host JVM test share one sweep rule. */
+    static float[] landSweepDeg(float deltaDeg) {
+        float d = ((deltaDeg % 360f) + 540f) % 360f - 180f;
+        if (Math.abs(d) <= WHEEL_POS_DEG) return new float[] { d };
+        int n = Math.max(2, (int) Math.ceil(Math.abs(d) / LAND_STEP_DEG));
+        float[] steps = new float[n];
+        float step = d / n;
+        for (int i = 0; i < n; i++) steps[i] = step;
+        return steps;
     }
 
     /** Absolute wheel angle of a touch around the virtual wheel's fixed centre:
