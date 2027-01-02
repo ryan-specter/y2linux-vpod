@@ -13,8 +13,8 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 out="$here/.build"
-version_name=0.10.1
-version_code=1001
+version_name=0.10.2
+version_code=1002
 # vPod Play flavour (VPOD_PLAY=1): games-only app, RepriseOS default, Play
 # store variant = store-play (homebrew catalog on, click-wheel from file only).
 play=${VPOD_PLAY:-0}
