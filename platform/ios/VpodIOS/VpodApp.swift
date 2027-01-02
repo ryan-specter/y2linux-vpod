@@ -195,8 +195,7 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
         feedback.paint = { [unowned self] ctx in
             guard let w = self.layout?.wheel, self.wheel.onFixedWheel else { return }
             ctx.translateBy(x: -self.feedback.frame.minX, y: -self.feedback.frame.minY)
-            VpodWheelArt.drawFeedback(ctx, w, held: self.wheel.heldButtons, touched: self.wheel.touchedButton,
-                                      finger: self.wheel.finger, dark: self.dark)
+            VpodWheelArt.drawFeedback(ctx, w, held: self.wheel.heldButtons, finger: self.wheel.finger, dark: self.dark)
         }
         panel.backgroundColor = .black
         panel.isUserInteractionEnabled = false
@@ -238,7 +237,6 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
         wheel.feel = VpodWheelFeel(rawValue: defaults.string(forKey: "feel") ?? "") ?? .stepped
         wheel.pressureEnabled = traitCollection.forceTouchCapability == .available
         wheel.send = { [unowned self] in lastInput = now; session.send($0) }
-        wheel.haptic = { [unowned self] in haptics.play($0) }
         haptics.enabled = !defaults.bool(forKey: "noHaptics")
         // The system back button (iPhone Duo's bar, or a navigation bar) is
         // the iPod MENU/BACK button. Setting backAction replaces the pop, so
@@ -343,6 +341,8 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
 
     private func boot() {
         wheel.cancel(time: now)
+        wheel.clickerOn = true // a fresh runner reports its clicker state (kind 8)
+        haptics.clickerOn = true
         input.holdOn = false // a fresh runner starts unlocked
         restoreBrightness()
         firstLevel = nil
@@ -549,21 +549,26 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
             wheel.began(samples, pressures: pressures, time: t)
         case .moved:
             // Force Touch / Apple Pencil force changes arrive on moved touches,
-            // and a stationary finger can change pressure too.
+            // and a stationary finger can change pressure too. Samples go in
+            // together so a multi-finger press emits its edges in button order.
             var seen = Set<ObjectIdentifier>()
+            var samples: [(id: Int, force: Double, maximum: Double)] = []
             for f in touches {
                 seen.insert(ObjectIdentifier(f))
                 let s = sample(f)
-                wheel.pressure(id(f), force: s.force, maximum: s.maximum, time: t)
+                samples.append((id(f), s.force, s.maximum))
             }
             for f in event?.allTouches ?? [] where !seen.contains(ObjectIdentifier(f)) {
                 guard let i = ids[ObjectIdentifier(f)] else { continue }
                 let s = sample(f)
-                wheel.pressure(i, force: s.force, maximum: s.maximum, time: t)
+                samples.append((i, s.force, s.maximum))
             }
-            for f in touches { wheel.moved(id(f), to: f.location(in: surface), time: t) }
+            wheel.pressures(samples, time: t)
+            let movedTouches = touches.sorted { id($0) < id($1) }
+            for f in movedTouches { wheel.moved(id(f), to: f.location(in: surface), time: t) }
         case .ended:
-            for f in touches { wheel.ended(id(f), time: t); ids[ObjectIdentifier(f)] = nil }
+            let endedTouches = touches.sorted { (ids[ObjectIdentifier($0)] ?? Int.max) < (ids[ObjectIdentifier($1)] ?? Int.max) }
+            for f in endedTouches { wheel.ended(id(f), time: t); ids[ObjectIdentifier(f)] = nil }
         default:
             wheel.cancel(time: t)
             ids = [:]
@@ -600,7 +605,7 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
             overlay.wheelState = wheel.floating
         }
         if before != wheel.heldButtons { refresh() }
-        if !wheel.isActive && !wheel.floating.isVisible { link?.invalidate(); link = nil }
+        if !wheel.isActive && !wheel.floating.isVisible && !wheel.hasPendingEdges { link?.invalidate(); link = nil }
     }
 
     private func refresh() {
@@ -657,6 +662,12 @@ final class VpodHostViewController: UIViewController, UIDocumentPickerDelegate, 
     private func handle(_ kind: UInt16, _ value: UInt32) {
         switch kind {
         case 1: haptics.guestClick(value)
+        case 8:
+            // Guest clicker state (FRAMEOUT_EVENT_CLICKER): while Off, no
+            // haptics and no ring scrolling; button presses still work.
+            let on = value != 0
+            wheel.clickerOn = on
+            haptics.clickerOn = on
         case 3:
             input.apply(event: .backlight(level: value))
             hint.isHidden = !input.backlight.showsLowBacklightHint

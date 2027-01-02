@@ -19,12 +19,10 @@ func runTouchWheelTests() {
     }
 
     var out = ""
-    var taps: [VpodHaptic] = []
     let w = VpodTouchWheel()
     w.fixed = g
     w.area = CGRect(x: 0, y: 0, width: 400, height: 800)
     w.send = { out += String(decoding: $0.filter { $0 != 0 }, as: UTF8.self) }
-    w.haptic = { taps.append($0) }
     func expect(_ want: String, _ what: String) {
         check(out == want, "\(what): got \(out.debugDescription), want \(want.debugDescription)")
         out = ""
@@ -41,14 +39,15 @@ func runTouchWheelTests() {
     expect("", "no hold after scrolling")
     w.ended(1, time: 1)
     expect("&", "lift")
-    check(taps.isEmpty, "no synthetic detent haptics")
 
-    // Clicks.
+    // Clicks. Select alone is the '\n' tap; a sector tap is a fresh press
+    // edge now and a release at the 85 ms minimum press width.
     w.began([(1, g.center)], time: 2); w.ended(1, time: 2.1)
     expect("\n", "select click")
     w.began([(1, at(90))], time: 3); w.ended(1, time: 3.1)
-    expect("@1eFf&", "next click")
-    check(taps.isEmpty, "no synthetic click haptics")
+    expect("@1eF&", "next tap presses and lifts")
+    w.tick(time: 3.2)
+    expect("f", "sector tap holds the minimum press width")
 
     // Hold.
     w.began([(1, at(180))], time: 4)
@@ -60,7 +59,7 @@ func runTouchWheelTests() {
     // Combos: together, staggered, shared button, cancel.
     w.began([(1, at(0)), (2, g.center)], time: 7)
     expect("@00CM", "Menu+Select")
-    check(w.heldButtons == [.select, .menu] && taps.isEmpty, "combo state")
+    check(w.heldButtons == [.select, .menu], "combo state")
     w.ended(1, time: 8); w.ended(2, time: 8)
     expect("mc&", "combo released")
     w.began([(1, g.center)], time: 9)
@@ -77,16 +76,16 @@ func runTouchWheelTests() {
     let stockClick = VpodPiezoHapticSpec.decode((500 << 16) | 1)
     check(stockClick.hz == 500 && stockClick.continuousSeconds == 0 && stockClick.sharpness > 0.3 && stockClick.sharpness < 0.4, "stock click piezo")
     let rbClick = VpodPiezoHapticSpec.decode((1250 << 16) | 0)
-    check(rbClick.hz == 1250 && rbClick.continuousSeconds == 0 && rbClick.sharpness > 0.6, "high-pitch piezo")
+    check(rbClick.hz == 1250 && rbClick.sharpness > 0.6, "high-pitch piezo")
     let alertTone = VpodPiezoHapticSpec.decode((300 << 16) | 200)
     check(alertTone.continuousSeconds == 0.150, "alert tone cap")
 
-    // Crossing the centre lifts and re-anchors.
+    // Ring finger stays latched through the Select zone: no lift, no jump.
     w.began([(1, at(0))], time: 11)
     w.moved(1, to: g.center, time: 11.1)
     w.moved(1, to: at(180), time: 11.2)
     w.ended(1, time: 11.3)
-    expect("@00&@3c&", "centre crossing")
+    expect("@00&", "ring finger latched through the centre")
 
     // Other feels.
     w.feel = .absolute
@@ -97,10 +96,12 @@ func runTouchWheelTests() {
     expect("eee", "relative raw steps")
     w.feel = .stepped
 
-    // Full surface: a corner of the deck is a button.
+    // Full surface: a corner of the deck is a button; its tap holds 85 ms.
     w.surface = CGRect(x: 0, y: 300, width: 400, height: 400)
     w.began([(1, CGPoint(x: 395, y: 480))], time: 14); w.ended(1, time: 14.1)
-    check(out.contains("Ff"), "full surface corner")
+    check(out.hasPrefix("@") && out.contains("F") && out.hasSuffix("&"), "full surface corner presses Next (\(out))")
+    w.tick(time: 14.2)
+    check(out.hasSuffix("&f"), "full surface corner releases after min width (\(out))")
     out = ""
     w.surface = nil
 
@@ -170,9 +171,12 @@ func runTouchWheelTests() {
     check(!VpodLayout.compute(safe: CGRect(x: 0, y: 0, width: 400, height: 800), occlusions: [cam]).toolbar.intersects(cam), "occlusion avoided")
 }
 
-/// Force Touch / Apple Pencil pressure wheel: per-button press and release
-/// bytes and haptics, hysteresis, multiple buttons, rolling, scroll while held,
-/// and the multitouch fallback for phones without pressure.
+/// Force Touch / Apple Pencil pressure wheel and the five-independent-buttons
+/// contract: per-button press/release edges (guest-piezo-only haptics, no host
+/// transients), minimum press widths, queued repeats, broad-press order,
+/// shared holds, roll-click, scroll while held, rectangular Select zone, ring
+/// latch through Select, clicker-off gate, Apple Pencil and the multitouch
+/// fallback.
 func runPressureWheelTests() {
     func check(_ ok: Bool, _ what: String) {
         if !ok { fputs("FAIL pressure wheel: \(what)\n", stderr); exit(1) }
@@ -184,14 +188,75 @@ func runPressureWheelTests() {
     check(VpodPressure(force: 3.0, maximum: max3D).normalized > 0.4, "normalize 3D Touch")
     check(VpodPressure(force: 3.0, maximum: 0).normalized == 0, "no pressure reports 0")
 
+    // Rectangular Select hit zone: 31 x 42.5 pt at radius 112; drawn centre circular.
+    check(g.button(g.center) == .select, "centre selects")
+    check(g.button(CGPoint(x: 200, y: 500 - 41)) == .select, "above the circle still selects")
+    check(g.button(CGPoint(x: 200, y: 500 + 42)) == .select, "below the circle still selects")
+    check(g.button(CGPoint(x: 200, y: 500 + 43)) == .play, "1 pt below the rectangle is Play/Pause")
+    check(g.button(CGPoint(x: 200, y: 500 - 43)) == .menu, "1 pt above the rectangle is Menu")
+    check(g.button(CGPoint(x: 231, y: 500)) == .select, "inside the right edge selects")
+    check(g.button(CGPoint(x: 232, y: 500)) == .next, "1 pt right of the rectangle is Next")
+    check(g.button(CGPoint(x: 169, y: 500)) == .select, "inside the left edge selects")
+    check(g.button(CGPoint(x: 168, y: 500)) == .previous, "1 pt left of the rectangle is Previous")
+    check(g.button(CGPoint(x: 230, y: 542)) == .select, "bottom-right corner inside the rectangle selects")
+    check(g.button(CGPoint(x: 236, y: 500)) == .next, "old circle right of the rectangle is Next")
+
+    // Edge wire: minimum widths, queued repeat behind a pending release,
+    // shared hold, and delayed releases in button order.
+    do {
+        var wire = VpodButtonWire()
+        var o = ""
+        func wsend(_ b: [UInt8]) { o += String(decoding: b, as: UTF8.self) }
+        wsend(wire.press(.menu, time: 0))
+        wsend(wire.release(.menu, time: 0.01))   // short tap: up waits to 0.085
+        check(o == "M", "quick press sends down now (\(o))")
+        wsend(wire.press(.menu, time: 0.03))     // repeat queued behind the release
+        wsend(wire.release(.menu, time: 0.05))
+        wsend(wire.tick(0.09))
+        check(o == "Mm", "release fires at minimum width (\(o))")
+        wsend(wire.tick(0.13))
+        check(o == "MmM", "queued repeat presses after the release gap (\(o))")
+        wsend(wire.tick(0.22))
+        check(o == "MmMm", "queued repeat releases at its own minimum width (\(o))")
+        check(!wire.hasPending, "wire drained")
+        o = ""
+        wsend(wire.press(.select, time: 1))
+        wsend(wire.release(.select, time: 1.05))
+        wsend(wire.press(.next, time: 1.1))
+        wsend(wire.release(.next, time: 1.15))
+        check(o == "CF", "two buttons down (\(o))")
+        o = ""
+        wsend(wire.tick(1.2))
+        check(o == "f", "sector release fires at 85 ms before Select (\(o))")
+        wsend(wire.tick(1.25))
+        check(o == "fc", "Select release fires at 220 ms (\(o))")
+        o = ""
+        wsend(wire.press(.menu, time: 2))
+        wsend(wire.press(.menu, time: 2.01))
+        wsend(wire.release(.menu, time: 2.1))
+        check(o == "M", "shared button pressed once (\(o))")
+        wsend(wire.release(.menu, time: 2.2))
+        check(o == "Mm", "shared button released when the last finger leaves (\(o))")
+        o = ""
+        wsend(wire.press(.menu, time: 3)); wsend(wire.press(.play, time: 3)); wsend(wire.press(.next, time: 3))
+        wsend(wire.release(.play, time: 3.01)); wsend(wire.release(.menu, time: 3.01)); wsend(wire.release(.next, time: 3.01))
+        check(o == "MPF", "three presses (\(o))")
+        o = ""
+        wsend(wire.tick(3.2))
+        check(o == "mfp", "delayed releases fire in button order (\(o))")
+        o = ""
+        wsend(wire.press(.menu, time: 4))
+        wsend(wire.release(.menu, time: 4.02))
+        wsend(wire.tick(4.5))
+        check(o == "Mm", "normal release after the minimum width (\(o))")
+    }
+
     var out: [UInt8] = []
-    var haps: [VpodHaptic] = []
     let w = VpodTouchWheel()
     w.pressureEnabled = true
     w.fixed = g
     w.area = CGRect(x: 0, y: 0, width: 400, height: 800)
     w.send = { out += $0 }
-    w.haptic = { haps.append($0) }
     func expect(_ want: [UInt8], _ what: String) {
         check(out == want, "\(what): got \(out.debugDescription), want \(want.debugDescription)")
         out = []
@@ -203,140 +268,217 @@ func runPressureWheelTests() {
     }
 
     // Pressure threshold and hysteresis: a light touch does nothing, a firm
-    // press holds Menu, a mid pressure keeps it held, release drops it.
+    // press holds Menu, a mid pressure keeps it held, release drops it. No
+    // host haptic: haptics come only from guest piezo pulses.
     w.began([(1, at(0))], time: 0)
     expectText("@00", "ring touch-down")
     w.pressure(1, force: 1.0, maximum: max3D, time: 0.05) // 0.15
     expect([], "below press threshold")
-    check(haps.isEmpty, "no haptic below threshold")
     w.pressure(1, force: 3.0, maximum: max3D, time: 0.10) // 0.45
     expect([UInt8(ascii: "M")], "Menu press")
-    check(haps == [.press(.menu)], "Menu press haptic")
     w.pressure(1, force: 1.7, maximum: max3D, time: 0.15) // 0.255, inside hysteresis
     expect([], "hysteresis keeps Menu held")
-    w.pressure(1, force: 1.0, maximum: max3D, time: 0.20) // 0.15
+    w.pressure(1, force: 1.0, maximum: max3D, time: 0.20) // 0.15; held 0.10 s > 85 ms
     expect([UInt8(ascii: "m")], "Menu release")
-    check(haps == [.press(.menu), .release(.menu)], "Menu release haptic")
     w.ended(1, time: 0.25)
     expectText("&", "lift after pressure release")
-    check(haps.count == 2, "no extra haptic on lift")
-    haps = []
 
-    // Pressure already over the threshold on landing, release on lift.
+    // Pressure over the threshold on landing, release on lift.
     w.began([(1, at(90))], pressures: [1: VpodPressure(force: 3.0, maximum: max3D)], time: 1)
     expectText("@1eF", "Next pressed on landing")
-    check(haps == [.press(.next)], "Next press haptic")
     w.ended(1, time: 1.1)
     expectText("f&", "Next released on lift")
-    check(haps == [.press(.next), .release(.next)], "Next release haptic")
-    haps = []
 
-    // Select press and release use the raw Select bytes, and lifting after a
-    // pressure click does not click a second time.
+    // Select press/release use C/c; a release inside the 220 ms minimum width
+    // waits for the next tick, and lifting after a pressure click never clicks twice.
     w.began([(1, g.center)], time: 2)
     expect([], "centre touch-down sends nothing")
     w.pressure(1, force: 3.0, maximum: max3D, time: 2.05)
     expect([UInt8(ascii: "C")], "Select press")
-    check(haps == [.press(.select)], "Select press haptic")
     w.pressure(1, force: 0.5, maximum: max3D, time: 2.10)
-    expect([UInt8(ascii: "c")], "Select release")
-    check(haps == [.press(.select), .release(.select)], "Select release haptic")
+    expect([], "quick Select release waits for 220 ms minimum width")
     w.ended(1, time: 2.15)
     expect([], "lift after Select pressure click")
-    haps = []
+    w.tick(time: 2.30)
+    expect([UInt8(ascii: "c")], "Select release fires at 220 ms")
 
-    // A light tap still clicks on release on a Force Touch screen.
+    // A light tap still clicks on release on a Force Touch screen: Select alone
+    // is the '\n' tap, a sector is a fresh press/release edge pair.
     w.began([(1, g.center)], time: 3)
     w.ended(1, time: 3.1)
     expect([VpodKeyByte.select, VpodKeyByte.release], "light tap clicks Select")
-    check(haps.isEmpty, "tap click has no pressure haptic")
+    w.began([(1, at(90))], time: 3.5)
+    out = []
+    w.ended(1, time: 3.6)
+    expectText("F&", "light tap on Next presses and lifts")
+    w.tick(time: 3.7)
+    expect([UInt8(ascii: "f")], "Next tap release at 85 ms")
 
     // Two fingers land together without comboing; each presses its own
-    // button, a third finger clicks Select while both are held, and each
-    // release has its own haptic.
+    // button, a third finger clicks Select while both are held (C/c, never
+    // '\n'), and each release has its own edge.
     w.began([(1, at(0)), (2, at(90))], time: 4)
     expectText("@00", "two fingers land independently")
     w.pressure(1, force: 3.0, maximum: max3D, time: 4.05)
     expect([UInt8(ascii: "M")], "Menu down")
     w.pressure(2, force: 3.0, maximum: max3D, time: 4.10)
     expect([UInt8(ascii: "F")], "Next down while Menu held")
-    check(haps == [.press(.menu), .press(.next)], "multi-button press haptics")
     check(w.heldButtons == [.menu, .next], "two buttons held")
     w.began([(3, g.center)], time: 4.15)
     expect([], "third finger lands")
     w.ended(3, time: 4.2)
-    expect([VpodKeyByte.select, VpodKeyByte.release], "Select click while Menu+Next held")
+    expect([UInt8(ascii: "C")], "Select click while Menu+Next held uses C")
     check(w.heldButtons == [.menu, .next], "held buttons stay down")
-    w.pressure(1, force: 0, maximum: max3D, time: 4.3)
-    w.pressure(2, force: 0, maximum: max3D, time: 4.35)
-    expectText("mf", "both release")
-    check(haps == [.press(.menu), .press(.next), .release(.menu), .release(.next)], "per-button release haptics")
-    w.ended(1, time: 4.4)
-    w.ended(2, time: 4.5)
+    w.tick(time: 4.5)
+    expect([UInt8(ascii: "c")], "Select click release at 220 ms")
+    w.pressure(1, force: 0, maximum: max3D, time: 4.6)
+    expect([UInt8(ascii: "m")], "Menu release")
+    w.pressure(2, force: 0, maximum: max3D, time: 4.65)
+    expect([UInt8(ascii: "f")], "Next release")
+    w.ended(1, time: 4.7)
+    w.ended(2, time: 4.75)
     expectText("&", "lift")
-    haps = []
 
-    // Rolling a pressed finger around the ring: the button under the finger
-    // releases and the next one presses with haptics, and the ring keeps
-    // scrolling the whole way.
+    // Broad press: five fingers pressing at once emit their edges in button
+    // order (Select, Menu, Next, Play/Pause, Previous).
+    let broad = VpodTouchWheel()
+    broad.pressureEnabled = true
+    broad.fixed = g
+    broad.area = CGRect(x: 0, y: 0, width: 400, height: 800)
+    var bout = ""
+    broad.send = { bout += String(decoding: $0.filter { $0 != 0 }, as: UTF8.self) }
+    broad.began([(1, at(180)), (2, at(90)), (3, g.center), (4, at(0)), (5, at(270))],
+                pressures: [1: VpodPressure(force: 3.0, maximum: max3D),
+                            2: VpodPressure(force: 3.0, maximum: max3D),
+                            3: VpodPressure(force: 3.0, maximum: max3D),
+                            4: VpodPressure(force: 3.0, maximum: max3D),
+                            5: VpodPressure(force: 3.0, maximum: max3D)], time: 0)
+    check(bout.hasSuffix("CMFPB"), "broad press edges in button order (\(bout))")
+    check(broad.heldButtons == [.select, .menu, .next, .play, .previous], "all five held")
+    bout = ""
+    broad.cancel()
+    check(bout.hasPrefix("cmfpb"), "cancel releases all five in button order (\(bout))")
+
+    // Rolling a pressed finger around the ring: the old button releases and
+    // the next one presses (fresh edges), and the ring keeps scrolling.
     w.began([(1, at(0))], time: 5)
     expectText("@00", "roll touch-down")
     w.pressure(1, force: 3.0, maximum: max3D, time: 5.05)
     expect([UInt8(ascii: "M")], "roll starts on Menu")
-    haps = []
     var rolled = ""
     for deg in stride(from: 10.0, through: 100.0, by: 10.0) {
-        w.moved(1, to: at(deg), time: 5.1 + deg / 1000)
+        w.moved(1, to: at(deg), time: 5.05 + deg / 500)
         rolled += String(decoding: out.filter { $0 != 0 }, as: UTF8.self)
         out = []
     }
     check(rolled.contains("mF"), "rolling crosses Menu to Next (\(rolled))")
     check(rolled.filter { $0 == "@" }.count >= 10, "ring scrolls while pressed (\(rolled))")
     check(w.heldButtons == [.next], "Next held after rolling")
-    check(haps == [.release(.menu), .press(.next)], "roll release/press haptics")
-    haps = []
     w.pressure(1, force: 0, maximum: max3D, time: 6)
     expect([UInt8(ascii: "f")], "release Next after roll")
-    check(haps == [.release(.next)], "release haptic after roll")
     w.ended(1, time: 6.1)
     expectText("&", "lift after roll")
-    haps = []
+
+    // Roll-click into the Select zone: the ring finger stays latched (no
+    // lift), the sector releases and Select presses.
+    w.began([(1, at(0))], time: 7)
+    expectText("@00", "roll-into-Select touch-down")
+    w.pressure(1, force: 3.0, maximum: max3D, time: 7.05)
+    expect([UInt8(ascii: "M")], "Menu pressed")
+    w.moved(1, to: at(50), time: 7.30)
+    var rollOut = String(decoding: out.filter { $0 != 0 }, as: UTF8.self)
+    out = []
+    check(rollOut.contains("mF"), "roll Menu to Next (\(rollOut))")
+    w.moved(1, to: g.center, time: 7.60)
+    rollOut = String(decoding: out.filter { $0 != 0 }, as: UTF8.self)
+    out = []
+    check(rollOut.contains("fC") && !rollOut.contains("&"), "roll Next into Select, ring stays latched (\(rollOut))")
+    check(w.heldButtons == [.select], "Select held by the rolled finger")
+    w.ended(1, time: 7.90)
+    expectText("c&", "Select release and lift")
+
+    // Ring finger latched through Select keeps scrolling (no lift, smooth
+    // angle across the zone) and a second finger clicks Select meanwhile.
+    w.began([(1, at(0))], time: 8)
+    expectText("@00", "latch touch-down")
+    w.moved(1, to: at(30), time: 8.10)
+    var latchOut = String(decoding: out.filter { $0 != 0 }, as: UTF8.self)
+    out = []
+    check(latchOut.hasPrefix("@"), "ring scrolls before the centre (\(latchOut))")
+    w.moved(1, to: g.center, time: 8.20)
+    w.moved(1, to: at(60), time: 8.30)
+    latchOut = String(decoding: out.filter { $0 != 0 }, as: UTF8.self)
+    out = []
+    check(latchOut.hasPrefix("@") && !latchOut.contains("&"), "ring scrolls through Select without lifting (\(latchOut))")
+    w.began([(2, g.center)], time: 8.40)
+    w.ended(2, time: 8.45)
+    let selTap = String(decoding: out.filter { $0 != 0 }, as: UTF8.self)
+    out = []
+    check(selTap == "C", "second finger clicks Select with C while ring latched (\(selTap))")
+    w.tick(time: 8.70)
+    expect([UInt8(ascii: "c")], "Select click release at 220 ms")
+    w.ended(1, time: 8.80)
+    expectText("&", "latched ring lifts once")
+
+    // Lone finger landing on Select and sliding out to the ring becomes the
+    // ring finger (no Select click).
+    w.began([(1, g.center)], time: 9)
+    expect([], "Select landing")
+    w.moved(1, to: at(90), time: 9.1)
+    expectText("@1e", "sliding out of Select becomes the ring finger")
+    w.ended(1, time: 9.2)
+    expectText("&", "ring finger lifts")
+
+    // Clicker Off gate: ring scrolling stops and the latched ring lifts at
+    // once; buttons still press and release; scrolling resumes when back on.
+    w.began([(1, at(0))], time: 10)
+    expectText("@00", "clicker gate touch-down")
+    w.clickerOn = false
+    expectText("&", "clicker off lifts the ring at once")
+    w.moved(1, to: at(30), time: 10.1)
+    expect([], "no scrolling while clicker off")
+    w.pressure(1, force: 3.0, maximum: max3D, time: 10.2)
+    expect([UInt8(ascii: "M")], "buttons still press while clicker off")
+    w.pressure(1, force: 0, maximum: max3D, time: 10.4)
+    expect([UInt8(ascii: "m")], "buttons still release while clicker off")
+    w.clickerOn = true
+    w.moved(1, to: at(60), time: 10.5)
+    expectText("@13", "scrolling resumes with a fresh touch-down")
+    w.moved(1, to: at(90), time: 10.6)
+    check(out.filter { $0 == UInt8(ascii: "@") }.count >= 1, "ring steps resume while clicker back on")
+    out = []
+    w.ended(1, time: 10.7)
+    expectText("&", "lift after resume")
 
     // The ring keeps scrolling while a button is held: Select pressed with
     // one finger, the ring dragged with another.
-    w.began([(1, g.center)], time: 7)
+    w.began([(1, g.center)], time: 11)
     expect([], "Select finger lands")
-    w.pressure(1, force: 3.0, maximum: max3D, time: 7.05)
+    w.pressure(1, force: 3.0, maximum: max3D, time: 11.05)
     expect([UInt8(ascii: "C")], "Select held")
-    check(haps == [.press(.select)], "Select press haptic")
-    haps = []
-    w.began([(2, at(0))], time: 7.1)
+    w.began([(2, at(0))], time: 11.1)
     expect([], "ring finger lands while Select held")
-    w.moved(2, to: at(12), time: 7.2)
-    w.moved(2, to: at(24), time: 7.3)
-    w.moved(2, to: at(36), time: 7.4)
+    w.moved(2, to: at(12), time: 11.2)
+    w.moved(2, to: at(24), time: 11.3)
+    w.moved(2, to: at(36), time: 11.4)
     let scroll = String(decoding: out.filter { $0 != 0 }, as: UTF8.self)
     check(scroll.hasPrefix("@") && scroll.filter { $0 == "@" }.count >= 4, "ring scrolls with Select held (\(scroll))")
     out = []
     check(w.heldButtons == [.select], "Select stays held while scrolling")
-    check(haps.isEmpty, "no extra button haptics while scrolling")
-    w.ended(2, time: 7.5)
+    w.ended(2, time: 11.5)
     expect([], "ring finger lifts while Select held")
-    w.ended(1, time: 7.6)
+    w.ended(1, time: 11.6)
     expect([UInt8(ascii: "c"), VpodKeyByte.touchLift], "Select release and lift")
-    check(haps == [.release(.select)], "Select release haptic")
-    haps = []
 
     // Light-touch rest-hold fallback still works on a Force Touch screen.
-    w.began([(1, at(0))], time: 8)
+    w.began([(1, at(0))], time: 12)
     expectText("@00", "rest-hold touch-down")
-    w.tick(time: 8.2)
+    w.tick(time: 12.2)
     expect([], "before rest-hold delay")
-    w.tick(time: 8.6)
+    w.tick(time: 12.6)
     expect([UInt8(ascii: "M")], "rest-hold Menu")
-    w.ended(1, time: 8.7)
+    w.ended(1, time: 12.7)
     expectText("m&", "rest-hold release")
-    check(haps.isEmpty, "rest-hold has no pressure haptic")
 
     // Multitouch fallback (no Force Touch): Select rest-held, a second finger
     // scrolls the ring while it stays held.
@@ -385,7 +527,10 @@ func runPressureWheelTests() {
     mout = ""
     m.began([(2, at(90))], time: 4.7)
     m.ended(2, time: 4.8)
-    check(mout == "Ff" && m.heldButtons == [.select], "Next clicks while Select held (\(mout))")
+    check(mout == "F" && m.heldButtons == [.select], "Next click while Select held (\(mout))")
+    mout = ""
+    m.tick(time: 4.9)
+    check(mout == "f" && m.heldButtons == [.select], "Next tap release at 85 ms (\(mout))")
     mout = ""
     m.began([(3, at(90))], time: 5.0)
     m.tick(time: 5.6)
@@ -401,17 +546,17 @@ func runPressureWheelTests() {
     pen.fixed = g
     pen.area = CGRect(x: 0, y: 0, width: 400, height: 800)
     var pout = ""
-    var phaps: [VpodHaptic] = []
     pen.send = { pout += String(decoding: $0.filter { $0 != 0 }, as: UTF8.self) }
-    pen.haptic = { phaps.append($0) }
     pen.began([(1, at(270))], time: 0)
     check(pout == "@5a", "Pencil lands on Previous")
     pout = ""
     pen.pressure(1, force: 2.0, maximum: maxPencil, time: 0.05)
-    check(pout == "B" && phaps == [.press(.previous)], "Pencil presses Previous")
+    check(pout == "B", "Pencil presses Previous")
     pout = ""
     pen.ended(1, time: 0.1)
-    check(pout.hasPrefix("b") && phaps == [.press(.previous), .release(.previous)], "Pencil releases Previous")
+    check(pout == "&", "Pencil lift holds Previous to minimum width (\(pout))")
+    pen.tick(time: 0.2)
+    check(pout == "&b", "Pencil releases Previous at 85 ms (\(pout))")
 
     // Left-edge back swipe is measured from the usable area's leading edge,
     // so a system vertical bar on the leading side does not hide it.

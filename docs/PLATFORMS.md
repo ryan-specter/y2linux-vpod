@@ -111,19 +111,25 @@ Escape, and the platform back gesture or back button mean Menu/Back.
   navigation bar (with its back button) is shown only where the system
   presents a vertical bar.
 - **iPhone touch wheel (owner, 2026-12-30; Force Touch 16:40Z; chords
-  19:15Z/02:03Z):** the iOS app offers the features of macOS Trackpad Wheel
+  19:15Z/02:03Z; five independent buttons + guest-piezo-only haptics
+  2027-01-02):** the iOS app offers the features of macOS Trackpad Wheel
   Mode on the touch screen: absolute capacitive touch, stepped and relative
-  scrolling, holds, multi-finger button combos, and Taptic Engine feedback for
-  each step and click. On Force Touch (3D Touch) iPhones, pressure presses and
-  releases the button under the finger (`UITouch.force` /
-  `maximumPossibleForce`, press 0.35 / release 0.20) with per-button press and
-  release haptics, buttons can be clicked while another is held, several
-  buttons can be down at once, rolling a pressed finger across the ring
-  clicks each button under it, and the ring keeps scrolling while a button is
-  held. Phones without Force Touch (and fingers on an iPad) use regular
-  multitouch: tap, rest-hold and simultaneous chord presses on the wheel
-  buttons; an Apple Pencil presses buttons with its own pressure. The iOS
-  deployment target is iOS 15 (oldest supported devices: iPhone 6s and 6s
+  scrolling, holds, multi-finger button combos, and guest-piezo-only Taptic
+  feedback (one actuation per `FRAMEOUT_EVENT_CLICK` pulse, press and release
+  edges included, no host-invented button haptics and no suppression window;
+  the guest clicker Off state gates haptics and ring scrolling). On Force
+  Touch (3D Touch) iPhones, the five wheel zones are five independent buttons:
+  pressure presses and releases the button under the finger (`UITouch.force` /
+  `maximumPossibleForce`, press 0.35 / release 0.20) with minimum press widths
+  (Select 0.22 s, sectors 0.085 s) and queued fresh edges for rapid repeats;
+  buttons can be clicked while another is held, several buttons can be down at
+  once, rolling a pressed finger across the ring (Select included) clicks each
+  button under it, the ring finger stays latched through the rectangular
+  Select hit zone while the ring keeps scrolling, and the ring keeps scrolling
+  while a button is held. Phones without Force Touch (and fingers on an iPad)
+  use regular multitouch: tap, rest-hold and simultaneous chord presses on the
+  wheel buttons; an Apple Pencil presses buttons with its own pressure. The
+  iOS deployment target is iOS 15 (oldest supported devices: iPhone 6s and 6s
   Plus, iOS 15.8), with `#available` guards for newer APIs. The shared rules
   are in `docs/PRESSURE-BUTTONS.md`; see `platform/ios/README.md` on
   `platform/ios`.

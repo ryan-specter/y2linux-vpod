@@ -76,12 +76,12 @@ enum VpodWheelArt {
         ctx.restoreGState()
     }
 
-    /// Per-frame feedback: tinted buttons and the cue that follows the finger.
+    /// Per-frame feedback: press-only button highlights and the cue that
+    /// follows the finger. A resting finger never tints a button.
     static func drawFeedback(_ ctx: CGContext, _ w: VpodWheelGeometry, held: Set<VpodWheelButton>,
-                             touched: VpodWheelButton?, finger: CGPoint?, dark: Bool) {
-        for b in VpodWheelButton.allCases where held.contains(b) || touched == b {
-            let strong = held.contains(b)
-            ctx.setFillColor(accent(strong ? (dark ? 0.38 : 0.26) : (dark ? 0.16 : 0.10)))
+                             finger: CGPoint?, dark: Bool) {
+        for b in VpodWheelButton.allCases where held.contains(b) {
+            ctx.setFillColor(accent(dark ? 0.38 : 0.26))
             if b == .select {
                 ctx.fillEllipse(in: circle(w.center, w.centerRadius))
             } else {

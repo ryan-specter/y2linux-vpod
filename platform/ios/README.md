@@ -46,15 +46,15 @@ The touch wheel carries over the macOS Trackpad Wheel Mode.
 | Finger down sends the absolute `@xx` position | Same |
 | 3.75° of rotation moves one 0..95 raw ring count, mapped to the 0..119 wire position by the exact 5/4 bijection, at most 6 steps per event, jumps of 90° or more ignored | Same (Stepped). Rockbox guests count four raw counts per row in their driver |
 | Two-finger scroll sends `q`/`e` | Relative feel sends `q`/`e`. Absolute feel sends the 1:1 position under the finger |
-| Entering the centre lifts the touch | Same |
-| Physical click | Force Touch: pressure presses the button under the finger (press byte + press haptic) and releasing pressure or lifting releases it (release byte + release haptic). Without Force Touch: tap clicks on release. Select tap uses the 250 ms `\n` click |
+| Entering the centre lifts the touch | Ring finger stays latched through the rectangular Select zone and keeps scrolling; a lone Select finger sliding out to the ring becomes the ring finger |
+| Physical click | Force Touch: pressure presses the button under the finger (`C`/`M`/`F`/`P`/`B`) and releasing pressure or lifting releases it (`c`/`m`/`f`/`p`/`b`), with minimum press widths (Select 0.22 s, sectors 0.085 s) and queued repeats. Without Force Touch: tap clicks on release. Select alone is the 250 ms `\n` tap; Select while the ring finger is down or a button is held uses `C`/`c` |
 | Press and hold | Pressure hold, or rest a finger for 0.5 s |
-| Press with several fingers holds the button under each | Each finger holds its own button (chords with regular multitouch; pressure presses with Force Touch). Each lifts separately |
+| Press with several fingers holds the button under each | Each finger holds its own button (chords with regular multitouch; five independent buttons with Force Touch). Each lifts separately; a shared button is pressed once and released when the last finger leaves |
 | Whole trackpad maps to the wheel | Click Wheel > Use Whole Area maps the whole wheel area |
-| `.alignment` tick per step | Guest piezo click event ticks (Core Haptics), unless a host button haptic just played |
-| `.generic` thump on click | Force Touch: press 0.82-0.95 intensity / 0.50-0.58 sharpness per button, release 0.42 / 0.82 |
-| Guest click event ticks | Ticks too, unless a host button haptic played in the last 80 ms |
-| Release on cancel, focus loss, guest stop | Same, plus layout changes and the Hold switch |
+| `.alignment` tick per step | Guest piezo click pulses (Core Haptics), one actuation per pulse |
+| `.generic` thump on click | Guest piezo pulses only (press and release edges); no host-invented button haptics |
+| Guest click event ticks | Played, one actuation per pulse, pulses closer than 20 ms merged; no suppression window |
+| Release on cancel, focus loss, guest stop | Same, plus layout changes and the Hold switch; every held button goes up at once |
 
 Off the wheel, a tap selects and a rest holds Select. A curved drag opens a
 floating wheel for about 3 s. A straight vertical swipe scrolls, and keeps
@@ -70,13 +70,14 @@ centre reaches the opposite menu item at once); past the window the state is
 idle and the next placement starts fresh at its own angle. A straight swipe
 and a touch on the drawn wheel show no dot.
 
-UIKit feedback generators stand in when Core Haptics cannot start: `.rigid` for
-a press, `.soft` for a release. Ticks closer than 20 ms are merged.
+UIKit feedback generators stand in when Core Haptics cannot start. Guest
+pulses closer than 20 ms are merged into one actuation; there is no host
+suppression window.
 
 ## Force Touch pressure wheel
 
 The wheel is the Mac trackpad's Force Touch model on glass; the shared rules
-are in `docs/PRESSURE-BUTTONS.md`.
+are in `docs/PRESSURE-BUTTONS.md` (the five-independent-buttons contract).
 
 - **Capability:** each touch carries `force` and `maximumPossibleForce`.
   `maximumPossibleForce > 0` means the input reports pressure (3D Touch or
@@ -86,25 +87,41 @@ are in `docs/PRESSURE-BUTTONS.md`.
   (Haptic Touch phones, iPad fingers) use the multitouch fallback.
 - **Scale and thresholds:** normalized `p = force / maximumPossibleForce`;
   press at `p >= 0.35`, release at `p <= 0.20` (hysteresis between them).
-- **Per-button press and release:** the button under the finger (Select in the
-  centre, Menu/Next/Play/Pause/Previous around the ring) goes down on press
-  (`C`/`M`/`F`/`P`/`B`) with a press haptic and up on release
-  (`c`/`m`/`f`/`p`/`b`) with a release haptic. Lifting after a pressure click
-  never clicks twice.
+- **Five independent buttons:** the button under the finger (Select in the
+  rectangular centre hit zone, Menu/Next/Play/Pause/Previous around the ring)
+  goes down on press (`C`/`M`/`F`/`P`/`B`) and up on release
+  (`c`/`m`/`f`/`p`/`b`). Every press is a fresh edge, every release its own
+  edge; holding one button never suppresses another button's click. A button
+  several fingers share is pressed once and released when the last finger
+  leaves it. Lifting after a pressure click never clicks twice.
+- **Minimum press width and queued repeats:** a quick tap or pressure pulse
+  holds at least Select 0.22 s and sectors 0.085 s so the guest registers it;
+  a repeat press that lands while a release edge is still pending is queued
+  behind it (40 ms gap) so both edges reach the guest. Delayed releases fire
+  in button order (Select, Menu, Next, Play/Pause, Previous).
+- **Broad press:** fingers pressing several zones in one event emit their
+  edges in that same deterministic button order.
 - **Multiple buttons and click-while-held:** every finger owns its button, so
   two fingers can press two buttons, and a second finger can press, tap or
   rest-hold a button while another is held.
-- **Rolling with pressure:** a pressed finger moving across sectors releases
-  the old button and presses the new one (haptics for both). The rotation
-  still turns the wheel.
+- **Rolling with pressure:** a pressed finger moving across sectors (Select
+  included) releases the old button and presses the new one. The rotation
+  still turns the wheel, and the ring finger stays latched through Select.
 - **Scroll while a button is held:** the ring keeps scrolling while a button
   is held; a second finger dragging the ring scrolls while the first holds
   Select, Menu or another button.
 - **Light touch still works:** a touch that never reaches the press threshold
-  taps (click on release) or rests 0.5 s (hold).
-- **Guest clicker:** guest `FRAMEOUT_EVENT_CLICK` haptics still play for wheel
-  ticks; one within 80 ms of a host button haptic is skipped so the click is
-  not felt twice.
+  taps (click on release) or rests 0.5 s (hold). Select alone is the `\n` tap;
+  Select while the ring finger is down or a button is held uses `C`/`c`.
+- **Guest-piezo-only haptics:** no host-invented press/release Taptic
+  transients. Haptics fire only on guest `FRAMEOUT_EVENT_CLICK` pulses, one
+  actuation per pulse (press and release edges included), merged only when
+  closer than 20 ms. `FRAMEOUT_EVENT_CLICKER` (IPE1 kind 8) while the guest
+  clicker is Off disables guest haptics and ring scrolling (`@xx`/`q`/`e`),
+  lifts a latched ring at once and resumes scrolling on the next move once
+  back On; buttons keep pressing and releasing.
+- **Highlights:** button tints fire on press only; a resting finger never
+  tints a button. The finger-follow placement cue stays.
 
 ## Multitouch fallback (no Force Touch)
 
@@ -115,9 +132,9 @@ Phones without pressure use regular multitouch, like Android:
   of the first finger, press every button under them at once (Menu + Select,
   Menu + Next, three fingers for three buttons). Each finger releases its own
   button.
-- A finger landing after a button is held is independent: it scrolls the ring,
-  taps its button (click on release) or rests 0.5 s to hold a second button
-  into a chord.
+- A finger landing after a button is held, or while the ring finger is
+  scrolling, is independent: it scrolls the ring, taps its button (click on
+  release) or rests 0.5 s to hold a second button into a chord.
 - Cancel, focus loss, a layout change, the Hold switch or a stopped guest
   releases every held button without clicking.
 
@@ -300,14 +317,18 @@ extension self-update and the in-process OS recipe assembler glue.
 ## Tests and status
 
 - `./test-ios-model.sh`: unit tests for input, wheel (capacitive, holds,
-  chords, pressure press/release/roll/scroll-while-held, Apple Pencil, edge
-  swipe from the safe-area edge), layout (iPhone, Duo and iPad sizes), the
-  Info.plist device families/orientations/`MinimumOSVersion` 15.0, the
-  build-script Play/update wiring, the in-process RepriseOS assembler wrapper
-  compile, and the bridge against a stub runner. When Xcode's simulator SDK is
-  installed it also type-checks every app source against
-  `arm64-apple-ios15.0-simulator` (with `-DVPOD_DUO_SDK` when the SDK has
-  `reservedRegions`).
+  chords, five-independent-button pressure press/release/roll/scroll-while-held,
+  minimum press widths and queued repeats, broad-press button order, shared
+  holds, rectangular Select zone, ring latch through Select, clicker-off gate,
+  Apple Pencil, edge swipe from the safe-area edge), layout (iPhone, Duo and
+  iPad sizes), the Info.plist device families/orientations/`MinimumOSVersion`
+  15.0, the build-script Play/update wiring, the in-process RepriseOS
+  assembler wrapper compile, and the bridge against a stub runner. When
+  Xcode's simulator SDK is installed it also type-checks every app source
+  against `arm64-apple-ios15.0-simulator` (with `-DVPOD_DUO_SDK` when the SDK
+  has `reservedRegions`).
+- `sh test-ios-reposition.sh`: free-scroll reposition model and its
+  `VpodTouchWheel` integration.
 - `sh test-battery.sh`, `sh test-notices.sh`, `sh test-storage.sh`: host checks
   of the battery mapping, notices and storage.
 - `sh test-ios-boot.sh`: boots RepriseOS, osos 2.0.5 and Rockbox in one macOS
@@ -315,15 +336,19 @@ extension self-update and the in-process OS recipe assembler glue.
   `docs/evidence/2026-12-30-ios-duo/`.
 - `sh build.sh`: builds `.build/vPod.app` for the iOS 15 simulator target.
 
-Verified on this Mac (2027-01-01): `test-ios-model.sh` PASS, the iOS 15 app
-type-check PASS, `sh build.sh` built `.build/vPod.app` (`MinimumOSVersion`
-15.0, `LC_BUILD_VERSION minos 15.0 sdk 27.3`) with the Play Launcher and
-`games-metadata.json` inside `.app/firmware`, and the other host checks PASS.
-**Not verified:** pressure on a real 3D Touch iPhone or Apple Pencil (no such
-device attached; the model tests drive the same state machine), the app
-running in a simulator or phone (the owner's rule keeps iOS simulators off
-this Mac), live Play shelf/launcher/guest gameplay, and a live GitHub download
-or assembled RepriseOS body on a device. Automatic return from a game to the
+Verified on this Mac (2027-01-02): `test-ios-model.sh` PASS (five-button
+pressure model, guest-piezo-only haptics with no host transients, min widths,
+queued repeats, broad press, Select zone, ring latch, clicker gate, chords),
+the iOS 15 app type-check PASS, `sh build.sh` built `.build/vPod.app`
+(`MinimumOSVersion` 15.0, `LC_BUILD_VERSION minos 15.0 sdk 27.3`),
+`test-ios-reposition.sh` PASS, and `test-battery.sh` / `test-notices.sh` /
+`test-storage.sh` PASS. **Not verified:** pressure and haptics on a real 3D
+Touch iPhone or Apple Pencil (no such device attached; the model tests drive
+the same state machine), the app running in a simulator or phone (the owner's
+rule keeps iOS simulators off this Mac), the live clicker-off gate (the host
+handles `FRAMEOUT_EVENT_CLICKER` kind 8; the iOS runner tree does not emit it
+yet), live Play shelf/launcher/guest gameplay, and a live GitHub download or
+assembled RepriseOS body on a device. Automatic return from a game to the
 Play shelf awaits a game-exit event in the iOS runner bridge.
 <!-- status -->
 

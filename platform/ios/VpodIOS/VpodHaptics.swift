@@ -8,25 +8,19 @@ import CoreHaptics
 
 final class VpodHaptics {
     var enabled = true
+    /// Guest clicker state (`FRAMEOUT_EVENT_CLICKER`, IPE1 kind 8). While Off
+    /// no guest pulse plays; host-only controls keep their own feedback.
+    var clickerOn = true
     private var engine: CHHapticEngine?
     private var players: [VpodHaptic: CHHapticPatternPlayer] = [:]
     private let impact = UIImpactFeedbackGenerator(style: .rigid)
-    private let softImpact = UIImpactFeedbackGenerator(style: .soft)
     private var lastGuest = 0.0
     private var lastHost = 0.0
-    private var lastButton = 0.0
 
-    /// (intensity, sharpness) of the host-only transients, 0...1. Each wheel
-    /// button gets its own press and release: the press is firm (Select
-    /// heaviest), the release lighter.
-    private static let shapes: [VpodHaptic: (Float, Float)] = {
-        var s: [VpodHaptic: (Float, Float)] = [.click: (0.85, 0.55)]
-        for b in VpodWheelButton.allCases {
-            s[.press(b)] = b == .select ? (0.95, 0.50) : (0.82, 0.58)
-            s[.release(b)] = (0.42, 0.82)
-        }
-        return s
-    }()
+    /// (intensity, sharpness) of the host-only control transient, 0...1.
+    private static let shapes: [VpodHaptic: (Float, Float)] = [
+        .click: (0.85, 0.55),
+    ]
 
     init() {
         guard CHHapticEngine.capabilitiesForHardware().supportsHaptics,
@@ -60,7 +54,6 @@ final class VpodHaptics {
         guard enabled else { return }
         if players.isEmpty { prepareEngine() }
         impact.prepare()
-        softImpact.prepare()
     }
 
     func suspend() {
@@ -68,35 +61,25 @@ final class VpodHaptics {
         engine?.stop(completionHandler: nil)
     }
 
-    /// Feedback for host controls: the Hold switch and host menus (`.click`),
-    /// and each Force Touch button's press and release. Press/release pairs
-    /// are not throttled against each other, so a roll across two buttons
-    /// plays its release and its press.
+    /// Feedback for host-only controls (the Hold switch, host menus), never
+    /// for wheel buttons: those are felt only through guest piezo pulses.
     func play(_ kind: VpodHaptic) {
         guard enabled else { return }
         let now = CACurrentMediaTime()
-        if case .click = kind {
-            if now - lastHost < 0.050 { return }
-            lastHost = now
-        } else {
-            lastButton = now
-        }
+        if now - lastHost < 0.050 { return }
+        lastHost = now
         if let p = players[kind], (try? p.start(atTime: CHHapticTimeImmediate)) != nil { return }
-        switch kind {
-        case .click: impact.impactOccurred()
-        case .press: impact.impactOccurred(intensity: 1.0)
-        case .release: softImpact.impactOccurred(intensity: 0.7)
-        }
+        impact.impactOccurred()
     }
 
     /// Haptic feedback strictly driven by the guest's piezo `FRAMEOUT_EVENT_CLICK`
-    /// payload (`hz << 16 | durMs`). Events closer than 20 ms are merged, and a
-    /// guest click right after a host button press/release is skipped so the
-    /// pressure click is not felt twice.
+    /// payload (`hz << 16 | durMs`): one actuation per pulse, press and release
+    /// edges included. Pulses closer than 20 ms are merged; there is no host
+    /// suppression window and nothing plays while the guest clicker is Off.
     func guestClick(_ value: UInt32) {
-        guard enabled else { return }
+        guard enabled, clickerOn else { return }
         let now = CACurrentMediaTime()
-        if now - lastGuest < 0.020 || now - lastButton < 0.080 { return }
+        if now - lastGuest < 0.020 { return }
         lastGuest = now
         let spec = VpodPiezoHapticSpec.decode(value)
         if let e = engine {

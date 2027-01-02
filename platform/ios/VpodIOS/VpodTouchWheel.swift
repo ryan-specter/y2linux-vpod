@@ -37,13 +37,139 @@ struct VpodPressure: Equatable {
     }
 }
 
-/// Host-only control feedback. Guest clicks arrive as `FRAMEOUT_EVENT_CLICK`
-/// (IPE1 kind 1) and are played by VpodHaptics.guestClick. Force Touch buttons
-/// add a press and a release transient for each button.
+/// Host-only control feedback (the Hold switch and host menus). Wheel button
+/// clicks are felt only through the guest's own piezo pulses
+/// (`FRAMEOUT_EVENT_CLICK`, IPE1 kind 1) played by VpodHaptics.guestClick:
+/// one actuation per pulse, press and release edges included.
 enum VpodHaptic: Hashable {
     case click
-    case press(VpodWheelButton)
-    case release(VpodWheelButton)
+}
+
+/// Per-button press/release edges for the five independent wheel buttons.
+///
+/// Every press is a fresh down edge and every release a fresh up edge. A
+/// quick tap holds at least the hardware's minimum press width (Select
+/// 0.22 s, sectors 0.085 s) so the guest registers it, and a press that lands
+/// while a release edge is still pending is queued behind that release (40 ms
+/// gap) so the guest sees both edges. A button several fingers share is one
+/// physical hold: pressed once when the first finger presses it, released
+/// when the last finger leaves it. Delayed releases fire in button order
+/// (Select, Menu, Next, Play/Pause, Previous).
+struct VpodButtonWire {
+    static let minWidth: [Double] = [0.22, 0.085, 0.085, 0.085, 0.085]
+    static let upDownGap = 0.04
+
+    private struct Channel {
+        var logical = 0          // fingers holding the button
+        var sentDown = false     // the guest currently sees the button down
+        var downTime = -1.0      // when the current down edge went out
+        var lastUpTime = -1.0    // when the last up edge went out
+        var pendingUp: Double?
+        var pendingDown: Double?
+        var releasedBeforeDown = false
+    }
+    private var ch = [Channel](repeating: Channel(), count: 5)
+
+    /// True while a delayed edge is waiting for the next tick.
+    var hasPending: Bool { ch.contains { $0.pendingUp != nil || $0.pendingDown != nil } }
+    /// Logical buttons currently held by at least one finger.
+    var heldButtons: Set<VpodWheelButton> {
+        Set((0..<5).filter { ch[$0].logical > 0 }.map { VpodWheelButton(rawValue: $0)! })
+    }
+
+    private static func byte(_ i: Int, down: Bool) -> UInt8 {
+        let b = VpodWheelButton(rawValue: i)!
+        return down ? b.down : b.up
+    }
+
+    private mutating func emitDown(_ i: Int, _ time: Double) -> [UInt8] {
+        ch[i].sentDown = true
+        ch[i].downTime = time
+        return [Self.byte(i, down: true)]
+    }
+
+    private mutating func emitUp(_ i: Int, _ time: Double) -> [UInt8] {
+        ch[i].sentDown = false
+        ch[i].lastUpTime = time
+        return [Self.byte(i, down: false)]
+    }
+
+    /// A finger starts holding `b`.
+    mutating func press(_ b: VpodWheelButton, time: Double) -> [UInt8] {
+        let i = b.rawValue
+        ch[i].logical += 1
+        guard ch[i].logical == 1 else { return [] } // shared hold: one physical press
+        if ch[i].sentDown || ch[i].pendingUp != nil || ch[i].pendingDown != nil {
+            if ch[i].pendingDown == nil {
+                let base = max(time, ch[i].pendingUp ?? time)
+                ch[i].pendingDown = base + Self.upDownGap
+            }
+            ch[i].releasedBeforeDown = false
+            return []
+        }
+        if ch[i].lastUpTime >= 0 && time < ch[i].lastUpTime + Self.upDownGap {
+            ch[i].pendingDown = ch[i].lastUpTime + Self.upDownGap
+            return []
+        }
+        return emitDown(i, time)
+    }
+
+    /// A finger stops holding `b`.
+    mutating func release(_ b: VpodWheelButton, time: Double) -> [UInt8] {
+        let i = b.rawValue
+        guard ch[i].logical > 0 else { return [] }
+        ch[i].logical -= 1
+        guard ch[i].logical == 0 else { return [] } // another finger still holds it
+        if ch[i].pendingDown != nil {
+            ch[i].releasedBeforeDown = true
+            return []
+        }
+        guard ch[i].sentDown else { return [] }
+        if time >= ch[i].downTime + Self.minWidth[i] {
+            return emitUp(i, time)
+        }
+        if ch[i].pendingUp == nil { ch[i].pendingUp = ch[i].downTime + Self.minWidth[i] }
+        return []
+    }
+
+    /// Emit any delayed edges due by `time`, in button order.
+    mutating func tick(_ time: Double) -> [UInt8] {
+        var out: [UInt8] = []
+        for i in 0..<5 {
+            if let up = ch[i].pendingUp, time >= up {
+                ch[i].pendingUp = nil
+                out += emitUp(i, up)
+            }
+            if let dn = ch[i].pendingDown, time >= dn, ch[i].pendingUp == nil {
+                ch[i].pendingDown = nil
+                out += emitDown(i, dn)
+                if ch[i].releasedBeforeDown {
+                    ch[i].releasedBeforeDown = false
+                    ch[i].pendingUp = dn + Self.minWidth[i]
+                }
+            }
+        }
+        return out
+    }
+
+    /// Release everything at once (cancel, focus loss, layout change, Hold,
+    /// guest stop): every down button goes up in button order, pending edges
+    /// are dropped.
+    mutating func cancel() -> [UInt8] {
+        var out: [UInt8] = []
+        for i in 0..<5 {
+            if ch[i].sentDown {
+                ch[i].sentDown = false
+                ch[i].lastUpTime = 0
+                out.append(Self.byte(i, down: false))
+            }
+            ch[i].logical = 0
+            ch[i].pendingUp = nil
+            ch[i].pendingDown = nil
+            ch[i].releasedBeforeDown = false
+        }
+        return out
+    }
 }
 
 /// Decoded payload of a guest `FRAMEOUT_EVENT_CLICK` (`IPE1` kind 1):
@@ -75,10 +201,19 @@ enum VpodWheelFeel: String, CaseIterable {
 struct VpodWheelGeometry: Equatable {
     var center: CGPoint
     var radius: CGFloat
-    /// Same 40:112 proportion as the macOS wheel.
+    /// Same 40:112 proportion as the macOS wheel (drawn centre button).
     var centerRadius: CGFloat { radius * 40 / 112 }
+    /// Rectangular Select hit zone: half extents 31 x 42.5 pt at radius 112,
+    /// the same proportions on any radius. The drawn centre stays circular.
+    var selectHalfWidth: CGFloat { radius * 31 / 112 }
+    var selectHalfHeight: CGFloat { radius * 42.5 / 112 }
 
     func distance(_ p: CGPoint) -> CGFloat { hypot(p.x - center.x, p.y - center.y) }
+
+    /// True inside the rectangular Select hit zone.
+    func isSelect(_ p: CGPoint) -> Bool {
+        abs(p.x - center.x) <= selectHalfWidth && abs(p.y - center.y) <= selectHalfHeight
+    }
 
     /// Degrees clockwise from 12 o'clock, 0..<360.
     func angle(_ p: CGPoint) -> Double {
@@ -101,7 +236,7 @@ struct VpodWheelGeometry: Equatable {
 
     /// Button under `p`; points beyond the rim belong to their quadrant.
     func button(_ p: CGPoint) -> VpodWheelButton {
-        if distance(p) <= centerRadius { return .select }
+        if isSelect(p) { return .select }
         return VpodWheelButton(rawValue: 1 + Int((angle(p) + 45) / 90) % 4)!
     }
 
@@ -283,7 +418,13 @@ final class VpodTouchWheel {
     static let slop: CGFloat = 10
 
     var send: ([UInt8]) -> Void = { _ in }
-    var haptic: (VpodHaptic) -> Void = { _ in }
+    /// Guest clicker state (`FRAMEOUT_EVENT_CLICKER`, IPE1 kind 8). While Off
+    /// the capacitive ring does not scroll (the ring touch lifts at once and
+    /// stays latched, scrolling resumes on the next move once back On);
+    /// button presses and releases still send keys.
+    var clickerOn = true {
+        didSet { if !clickerOn { lift() } }
+    }
     var feel = VpodWheelFeel.stepped
     /// Force Touch (3D Touch): buttons click from pressure, and fingers that
     /// land together stay independent until one presses. Off on phones
@@ -334,15 +475,22 @@ final class VpodTouchWheel {
     /// Fingers that already clicked (or pressed) during this touch, so lifting
     /// does not click a second time.
     private var clicked: Set<Int> = []
+    /// Per-button press/release edge queue.
+    private var wire = VpodButtonWire()
+    /// Independent fingers that are not the scroll driver: they can tap their
+    /// button on lift or rest to hold it while the ring finger keeps scrolling.
+    private struct SecondaryTouch {
+        var start: CGPoint
+        var button: VpodWheelButton
+        var time: Double
+        var moved: Bool
+    }
+    private var secondary: [Int: SecondaryTouch] = [:]
 
     var isActive: Bool { !fingers.isEmpty }
     var heldButtons: Set<VpodWheelButton> { Set(held.values) }
-    /// Button under a resting finger that has not clicked or scrolled yet.
-    var touchedButton: VpodWheelButton? {
-        guard let id = primary, let p = fingers[id], !moved, held[id] == nil, pressed[id] == nil, !inCombo,
-              kind == .fixed || kind == .floating else { return nil }
-        return wheel.button(p)
-    }
+    /// True while a delayed button edge still needs a tick.
+    var hasPendingEdges: Bool { wire.hasPending }
     /// Where the scrolling finger is, for the tracking cue.
     var finger: CGPoint? { primary.flatMap { fingers[$0] } }
     /// True while the current gesture, combo included, belongs to `fixed`.
@@ -365,9 +513,22 @@ final class VpodTouchWheel {
         } else {
             for t in touches { join(t.id, t.at, time: time) }
         }
-        for (id, sample) in pressures {
-            pressure(id, force: sample.force, maximum: sample.maximum, time: time)
+        self.pressures(pressures.map { (id: $0.key, force: $0.value.force, maximum: $0.value.maximum) }, time: time)
+    }
+
+    /// Pressure samples from one touch event, applied in deterministic button
+    /// order (Select, Menu, Next, Play/Pause, Previous) so a broad press over
+    /// several zones always emits its edges in the same order.
+    func pressures(_ samples: [(id: Int, force: Double, maximum: Double)], time: Double) {
+        func rank(_ id: Int) -> Int {
+            guard let p = fingers[id], kind == .fixed || kind == .floating else { return 99 }
+            return wheel.button(p).rawValue
         }
+        let ordered = samples.sorted { a, b in
+            let ra = rank(a.id), rb = rank(b.id)
+            return ra == rb ? a.id < b.id : ra < rb
+        }
+        for s in ordered { pressure(s.id, force: s.force, maximum: s.maximum, time: time) }
     }
 
     private func onFixed(_ p: CGPoint) -> Bool {
@@ -442,6 +603,7 @@ final class VpodTouchWheel {
         lastAngle = wheel.angle(p)
         accum = 0
         heading = nil
+        secondary.removeValue(forKey: id)
     }
 
     /// Touch-down position for the selected feel: the stepped feel keeps its
@@ -481,9 +643,13 @@ final class VpodTouchWheel {
     private func join(_ id: Int, _ p: CGPoint, time: Double) {
         guard kind == .fixed ? onFixed(p) : (kind == .floating && wheel.distance(p) <= wheel.radius * 1.3) else { return }
         fingers[id] = p
-        if pressureEnabled || !held.isEmpty {
+        if pressureEnabled || !held.isEmpty || (moved && !inCombo) {
             if primary == nil || held[primary!] != nil || pressed[primary!] != nil {
                 adopt(id, p, time: time)
+            } else {
+                // An independent finger: it can tap its button on lift or
+                // rest to hold it while the ring finger keeps scrolling.
+                secondary[id] = SecondaryTouch(start: p, button: wheel.button(p), time: time, moved: false)
             }
             return
         }
@@ -499,32 +665,42 @@ final class VpodTouchWheel {
         let b = wheel.button(p)
         if !held.values.contains(b) { down.append(b) }
         held[id] = b
-        if !down.isEmpty {
-            send(down.sorted { $0.rawValue < $1.rawValue }.map(\.down))
+        for x in down.sorted(by: { $0.rawValue < $1.rawValue }) {
+            sendWire(wire.press(x, time: time))
         }
     }
 
+    private func sendWire(_ bytes: [UInt8]) {
+        if !bytes.isEmpty { send(bytes) }
+    }
+
     /// Press `b` with finger `id`, replacing whatever that finger held.
-    private func holdButton(_ id: Int, _ b: VpodWheelButton, haptic: Bool) {
+    private func pressFinger(_ id: Int, _ b: VpodWheelButton, time: Double) {
         if held[id] == b { return }
-        if let old = held[id] { releaseButton(id, old, haptic: haptic) }
+        if let old = held[id] { releaseFinger(id, old, time: time) }
         let shared = held.values.contains(b)
         held[id] = b
-        if !shared {
-            send([b.down])
-            if haptic { self.haptic(.press(b)) }
-        }
+        if !shared { sendWire(wire.press(b, time: time)) }
     }
 
     /// Release the button finger `id` holds; the button goes up once, when no
     /// other finger still holds it.
-    private func releaseButton(_ id: Int, _ b: VpodWheelButton, haptic: Bool) {
+    private func releaseFinger(_ id: Int, _ b: VpodWheelButton, time: Double) {
         guard held[id] == b else { return }
         held.removeValue(forKey: id)
-        if !held.values.contains(b) {
-            send([b.up])
-            if haptic { self.haptic(.release(b)) }
+        if !held.values.contains(b) { sendWire(wire.release(b, time: time)) }
+    }
+
+    /// A tap (click on release) of `b`: Select alone is the `\n` tap; Select
+    /// while a ring finger is down or a button is held uses `C`/`c`; a sector
+    /// is a fresh press/release edge pair (held at least the minimum width).
+    private func tapClick(_ b: VpodWheelButton, time: Double) {
+        if b == .select && !ringDown && held.isEmpty {
+            send([VpodKeyByte.select, VpodKeyByte.release])
+            return
         }
+        sendWire(wire.press(b, time: time))
+        sendWire(wire.release(b, time: time))
     }
 
     /// New pressure sample for a finger already down. `maximum` is the input's
@@ -539,17 +715,18 @@ final class VpodTouchWheel {
             guard pressed[id] != button else { return }
             if let old = pressed[id] {
                 pressed.removeValue(forKey: id)
-                releaseButton(id, old, haptic: true)
+                releaseFinger(id, old, time: time)
             }
             pressed[id] = button
-            holdButton(id, button, haptic: true)
+            pressFinger(id, button, time: time)
             clicked.insert(id)
         } else if p <= Self.releaseForce, let old = pressed.removeValue(forKey: id) {
-            releaseButton(id, old, haptic: true)
+            releaseFinger(id, old, time: time)
         }
     }
 
     private func touchDown(_ pos: Int) {
+        guard clickerOn else { return }
         pad = pos
         ringDown = true
         accum = 0
@@ -565,6 +742,7 @@ final class VpodTouchWheel {
     }
 
     private func detent(_ dir: Int) {
+        guard clickerOn else { return }
         switch feel {
         case .stepped:
             raw96 = (raw96 + dir + 96) % 96
@@ -607,15 +785,20 @@ final class VpodTouchWheel {
     func moved(_ id: Int, to p: CGPoint, time: Double) {
         guard fingers[id] != nil else { return }
         fingers[id] = p
-        // Rolling a pressed finger: the old button releases (haptic) and the
-        // button under the finger now presses (haptic). The rotation still
-        // scrolls the ring below.
+        if var sec = secondary[id], pressed[id] == nil, held[id] == nil {
+            if hypot(p.x - sec.start.x, p.y - sec.start.y) > Self.slop * 1.5 {
+                sec.moved = true
+                secondary[id] = sec
+            }
+        }
+        // Rolling a pressed finger: the old button releases and the button
+        // under the finger now presses. The rotation still scrolls the ring.
         if let b = pressed[id], kind == .fixed || kind == .floating {
             let nb = wheel.button(p)
             if nb != b {
                 pressed[id] = nb
-                releaseButton(id, b, haptic: true)
-                holdButton(id, nb, haptic: true)
+                releaseFinger(id, b, time: time)
+                pressFinger(id, nb, time: time)
                 clicked.insert(id)
             }
         }
@@ -658,13 +841,25 @@ final class VpodTouchWheel {
 
         if kind == .floating { floating.updateFingerCue(touchX: p.x, touchY: p.y, now: time) }
         let a = wheel.angle(p)
-        defer { lastAngle = a }
-        if wheel.distance(p) <= wheel.centerRadius {
-            lift()
-            accum = 0
+        if !clickerOn {
+            // Clicker Off: no ring scrolling. Keep the latched finger's angle
+            // current so scrolling resumes on the next move once back On.
+            lastAngle = a
+            if travel > Self.slop * 1.5 { moved = true }
+            return
+        }
+        if wheel.isSelect(p) {
+            if ringDown {
+                // Ring finger latched through the Select zone: keep scrolling
+                // state, never lift or jump the angle while inside the zone.
+                if travel > Self.slop * 1.5 { moved = true }
+                return
+            }
+            // A lone finger on Select stays a Select tap unless it slides out.
             if travel > Self.slop * 2 { moved = true }
             return
         }
+        defer { lastAngle = a }
         guard ringDown else {
             if kind == .floating && freeScrollLanded {
                 // Dragging out of the Select centre keeps the landed phase.
@@ -673,7 +868,10 @@ final class VpodTouchWheel {
                 if kind == .floating { reposition.freshPlace(angleDeg: a) }
                 touchDown(ringPosition(p))
             }
-            lastAngle = a
+            // A finger that landed on Select and slid out to the ring is the
+            // ring finger now; it must not click Select on lift.
+            startButton = wheel.button(p)
+            moved = true
             return
         }
         let d = Self.wrap(a - lastAngle)
@@ -681,7 +879,7 @@ final class VpodTouchWheel {
             accum += d
             if kind == .floating { reposition.addTurn(d) }
         }
-        if feel == .absolute {
+        if feel == .absolute && clickerOn {
             let pos = (kind == .floating && freeScrollLanded) ? padForPhase(reposition.phaseDeg) : wheel.pad(p)
             if pos != pad { pad = pos; send(VpodKeyByte.touchPositionBytes(pos)) }
         }
@@ -748,15 +946,22 @@ final class VpodTouchWheel {
     /// Promote a still touch to a held button once `holdDelay` has passed,
     /// and keep scrolling while a straight swipe is held out like a joystick.
     func tick(time: Double) {
+        sendWire(wire.tick(time))
         if kind == .linear, let p = finger, time >= nextRepeat {
             nextRepeat = time + Self.repeatInterval
             let dy = p.y - start.y
             if abs(dy) > 30 { accum += dy > 0 ? Self.stepDegrees : -Self.stepDegrees; spend() }
             return
         }
-        guard let id = primary, !moved, held[id] == nil, pressed[id] == nil, !inCombo, kind != .edge,
-              time - startTime >= Self.holdDelay else { return }
-        holdButton(id, startButton, haptic: false)
+        if let id = primary, !moved, held[id] == nil, pressed[id] == nil, !inCombo, kind != .edge,
+           time - startTime >= Self.holdDelay {
+            pressFinger(id, startButton, time: time)
+        }
+        for id in secondary.keys.sorted() {
+            guard let sec = secondary[id], fingers[id] != nil, !sec.moved,
+                  held[id] == nil, pressed[id] == nil, time - sec.time >= Self.holdDelay else { continue }
+            pressFinger(id, sec.button, time: time)
+        }
     }
 
     func ended(_ id: Int, time: Double) {
@@ -764,13 +969,15 @@ final class VpodTouchWheel {
         pressure.removeValue(forKey: id)
         let pressButton = pressed.removeValue(forKey: id)
         let clickedAlready = clicked.remove(id) != nil
+        let sec = secondary.removeValue(forKey: id)
         if let b = held.removeValue(forKey: id) {
-            if !held.values.contains(b) {
-                send([b.up])
-                if pressButton == b { haptic(.release(b)) }
+            if !held.values.contains(b) { sendWire(wire.release(b, time: time)) }
+        } else if let sec {
+            if !sec.moved && pressButton == nil && !clickedAlready {
+                tapClick(sec.button, time: time)
             }
         } else if id == primary && !moved && !inCombo && kind != .edge && !clickedAlready && pressButton == nil {
-            send(startButton.click)
+            tapClick(startButton, time: time)
         }
         if id == primary {
             primary = nil
@@ -787,14 +994,14 @@ final class VpodTouchWheel {
     /// Release everything without clicking: cancelled touches, lost focus,
     /// a layout change, the hold switch or a stopped guest.
     func cancel(time: Double = 0) {
-        let up = heldButtons.sorted { $0.rawValue < $1.rawValue }.map(\.up)
-        if !up.isEmpty { send(up) }
         fingers = [:]
         held = [:]
         pressed = [:]
         pressure = [:]
         clicked = []
+        secondary = [:]
         primary = nil
+        sendWire(wire.cancel())
         finish(time)
         reposition.forceRest()
         freeScrollLanded = false
@@ -811,6 +1018,7 @@ final class VpodTouchWheel {
         inCombo = false
         moved = false
         freeScrollLanded = false
+        secondary = [:]
         if floating.hasFingerCue { floating.endTouch(now: time) }
     }
 
