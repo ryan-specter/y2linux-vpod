@@ -420,6 +420,8 @@ unset VPOD_SDK VPOD_MODE VPOD_QUICK_MENU_COMBO VPOD_POWER_QM_HOLD_MS \
     PODIUM_LIBRARY_TOOL
 
 VPOD_PLAY=$play_mode
+# Film sound clock: host output latency on the Y2Linux ALSA sink.
+VPOD_AV_LAG_MS=${VPOD_AV_LAG_MS:-180}
 VPOD_GAMING_DIR=$STATE_DIR/gaming
 if [ "$gx_on" = 1 ]; then
     VPOD_GAMING_EXTRAS=1
@@ -431,7 +433,7 @@ if [ -n "$game_id" ]; then
 fi
 
 export VPOD_MACHINE VPOD_CLASSIC_RAM_MB VPOD_EMU_MODE RUNNER_TMP TMPDIR \
-    FRAMES_FIFO AUDIO_OUT PODIUM_FM_SYSFS VPOD_PLAY VPOD_GAMING_DIR
+    FRAMES_FIFO AUDIO_OUT PODIUM_FM_SYSFS VPOD_PLAY VPOD_GAMING_DIR VPOD_AV_LAG_MS
 [ "$gx_on" = 1 ] && export VPOD_GAMING_EXTRAS
 [ -n "$game_id" ] && export VPOD_GAMING_GAME
 
@@ -442,6 +444,7 @@ if [ "$print_env" = 1 ]; then
     printf 'RUNNER_TMP=%s\n' "$RUNNER_TMP"
     printf 'FRAMES_FIFO=%s\n' "$FRAMES_FIFO"
     printf 'AUDIO_OUT=%s\n' "$AUDIO_OUT"
+    printf 'VPOD_AV_LAG_MS=%s\n' "$VPOD_AV_LAG_MS"
     printf 'PODIUM_FM_SYSFS=%s\n' "$PODIUM_FM_SYSFS"
     if [ -n "$disk_image" ]; then
         printf 'DISK_IMAGE=%s\n' "$disk_image"
