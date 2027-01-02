@@ -152,6 +152,7 @@ if(VPOD_BUILD_RUNNER)
         ${RUNNER_DIR}/pv.c
         ${RUNNER_DIR}/rb_root.c
         ${RUNNER_DIR}/s5l8702.c
+        ${RUNNER_DIR}/alac.c
         ${RUNNER_DIR}/uartc.c
         ${RUNNER_DIR}/usb_bridge.c
         ${RUNNER_DIR}/usb_bridge_dwc2.c
