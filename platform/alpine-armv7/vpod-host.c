@@ -2434,6 +2434,8 @@ static int start_runner(HostState *h) {
         setenv("VPOD_CLASSIC_RAM_MB", h->accurate_mode ? "64" : "96", 1);
         setenv("FRAMES_FIFO", fifo_buf, 1);
         setenv("RUNNER_TMP", h->runtime_dir, 1);
+        /* Film sound clock: host output latency (pw-cat/aplay buffer + device). */
+        setenv("VPOD_AV_LAG_MS", "180", 0);
         if (h->gaming_extras && h->gaming_dir[0]) {
             setenv("VPOD_GAMING_EXTRAS", "1", 1);
             setenv("VPOD_GAMING_DIR", h->gaming_dir, 1);

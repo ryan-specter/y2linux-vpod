@@ -4,7 +4,7 @@
 # (vpod-host) from this checkout. No release tarball or tag is needed: run
 # `abuild -r` from this directory in a full repository checkout.
 pkgname=vpod
-pkgver=0.1.0
+pkgver=0.10.1
 pkgrel=1
 pkgdesc="iPod Classic emulator for armv7 Linux"
 url="https://github.com/ryan-specter/y2linux-vpod"
