@@ -1769,6 +1769,7 @@ static void peripheral_reset(void) {
     s5l.codec_adc_on = 0;
     s5l.codec_adc_seen = 0;
     frameout_state(FRAMEOUT_EVENT_AUDIO_RATE, 44100u);
+    frameout_state(FRAMEOUT_EVENT_CLICKER, (uint32_t)i2s_clicker_active());
     s5l.rng_state = 0x13572468u;
     s5l8702_wheel_config();
     hold_export(0);

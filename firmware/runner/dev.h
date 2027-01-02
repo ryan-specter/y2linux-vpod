@@ -235,6 +235,7 @@ int  i2s_volume_muted(void);                   /* 1 when both channels are atten
 void i2s_set_clicker_route(uint32_t route);
 int i2s_click(void);                            /* the piezo ticked: 1 when PCM started */
 int i2s_click_feedback(void);                   /* 1 when a piezo pulse should rumble */
+int i2s_clicker_active(void);                   /* 1 when the guest's piezo clicker is on (route not Off) */
 int i2s_click_host(void);                       /* the front end saw a key: 1 unless off or the guest also reported it */
 void i2s_status(char *buf, int len);
 int  i2s_snapshot(FILE *f, int save);
