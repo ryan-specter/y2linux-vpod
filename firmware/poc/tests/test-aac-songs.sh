@@ -13,5 +13,5 @@ trap 'rm -f "$out"' EXIT
 cd "$here"
 # The model's other parts are not used here: dropping them leaves nothing to stub.
 arm-linux-gnueabihf-gcc -std=gnu99 -O2 -static -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-Ttext-segment=0x30000000 -I"$root/firmware/runner" \
-    test-aac-songs.c "$root"/firmware/runner/faad/*.o -lm -o "$out"
+    test-aac-songs.c "$root/firmware/runner/alac.c" "$root"/firmware/runner/faad/*.o -lm -o "$out"
 "$out"

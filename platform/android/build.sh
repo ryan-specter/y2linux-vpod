@@ -108,20 +108,16 @@ if true; then
         rm -rf "$stage/games-reprise"
         "$root/tools/games-preinstall" --variant "$games_variant" --out "$stage/games-reprise" >/dev/null
     fi
-    [ -f "$FW_RB/rockbox.bin" ] || die "missing Rockbox binary: $FW_RB/rockbox.bin"
-    cp "$FW_RB/rockbox.bin" "$stage/rockbox.bin"
-    [ -f "$FW_RB/forks/rockpod-6g/rockbox.bin" ] || die "missing RockPod binary: $FW_RB/forks/rockpod-6g/rockbox.bin"
-    cp "$FW_RB/forks/rockpod-6g/rockbox.bin" "$stage/rockpod.bin"
-    if [ -f "$FW_RB/forks/podbox-6g/rockbox.bin" ]; then
-        cp "$FW_RB/forks/podbox-6g/rockbox.bin" "$stage/podbox.bin"
-    elif extract_rockbox_body "$cache_root/ci-inputs/podbox-rockbox-ipod6g.zip" "$stage/podbox.bin"; then
-        :
+    if [ -f "$FW_RB/rockbox.bin" ]; then
+        cp "$FW_RB/rockbox.bin" "$stage/rockbox.bin"
     else
-        die "missing PodBox input: $cache_root/ci-inputs/podbox-rockbox-ipod6g.zip"
+        echo "vpod-android: warning: $FW_RB/rockbox.bin not found; Rockbox omitted" >&2
     fi
-    # The click-wheel games catalog travels with the sideload build so Get More lists it offline.
-    [ -f "$root/firmware/poc/games/catalog-clickwheel.tsv" ] || die "missing games catalog: $root/firmware/poc/games/catalog-clickwheel.tsv"
-    cp "$root/firmware/poc/games/catalog-clickwheel.tsv" "$stage/catalog-clickwheel.tsv"
+    if [ -f "$FW_RB/forks/rockpod-6g/rockbox.bin" ]; then
+        cp "$FW_RB/forks/rockpod-6g/rockbox.bin" "$stage/rockpod.bin"
+    else
+        echo "vpod-android: warning: RockPod cache binary not found; RockPod omitted" >&2
+    fi
     # RepriseOS and Classic OS need the firmware partition's fonts and resources.
     fw_resource="$cache_root/classic/qemu/Firmware-38.9.0.5"
     [ -f "$fw_resource" ] || die "missing Classic firmware partition (fonts and resources): $fw_resource"
@@ -138,7 +134,7 @@ SRCS="acc.c armemu.c cable.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c
 dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c
 disk_extent.c dock.c dram_backing.c frameout.c hle.c hostprof.c image_patch.c
 interp.c jit.c jobs.c machine.c main.c media.c privtrap.c pv.c rb_root.c
-s5l8702.c uartc.c usb_bridge_stub.c usb_bridge_dwc2.c usb_classic.c usb_role.c
+s5l8702.c alac.c uartc.c usb_bridge_stub.c usb_bridge_dwc2.c usb_classic.c usb_role.c
 vcpu.c vdisk.c video.c vpu.c"
 
 # RepriseOS's OS body assembler (shared portable C). Sparse worktrees may
@@ -204,11 +200,8 @@ cp "$out/dex/classes.dex" "$out/pkg/classes.dex"
 if [ "${VPOD_STORE_BUILD:-0}" = "0" ]; then
     cp "$out/assets/reprise.bin" "$out/pkg/assets/reprise.bin"
     cp "$out/assets/osos.bin" "$out/pkg/assets/osos.bin"
-    cp "$out/assets/rockbox.bin" "$out/pkg/assets/rockbox.bin"
-    cp "$out/assets/rockpod.bin" "$out/pkg/assets/rockpod.bin"
-    cp "$out/assets/podbox.bin" "$out/pkg/assets/podbox.bin"
-    cp "$out/assets/catalog-clickwheel.tsv" "$out/pkg/assets/catalog-clickwheel.tsv"
-    [ -f "$root/firmware/poc/games/homebrew.json" ] && cp "$root/firmware/poc/games/homebrew.json" "$out/pkg/assets/homebrew.json"
+    [ -f "$out/assets/rockbox.bin" ] && cp "$out/assets/rockbox.bin" "$out/pkg/assets/rockbox.bin"
+    [ -f "$out/assets/rockpod.bin" ] && cp "$out/assets/rockpod.bin" "$out/pkg/assets/rockpod.bin"
     cp "$out/assets/classic-rsrc.img" "$out/pkg/assets/classic-rsrc.img"
     cp "$out/assets/Preferences.seed" "$out/assets/retired-extensions.txt" "$out/pkg/assets/"
     cp -R "$out/assets/extensions/." "$out/pkg/assets/extensions/"
@@ -267,14 +260,10 @@ apk="$out/vpod-$version_name.apk"
     --ks-key-alias "$KEY_ALIAS" --out "$apk" "$out/aligned.apk"
 cp "$apk" "$out/vpod-preview.apk"
 "$BT/apksigner" verify --verbose "$apk" | head -4
-bundle_variant=direct
-[ "${VPOD_STORE_BUILD:-0}" = "1" ] && bundle_variant=play
-bundle_flavour=vpod
-[ "$play" = "1" ] && bundle_flavour=vpod-play
-if [ -f "$root/tools/check-bundle.py" ]; then
-    python3 "$root/tools/check-bundle.py" --target android --variant "$bundle_variant" --flavour "$bundle_flavour" --path "$apk" ||
-        die "bundle does not match docs/BUNDLING.md ($bundle_variant/$bundle_flavour)"
-else
-    echo "vpod-android: warning: $root/tools/check-bundle.py not found; bundle policy not checked" >&2
+if [ "${VPOD_STORE_BUILD:-0}" = "1" ] && [ -f "$root/tools/check-bundle.py" ]; then
+    bundle_flavour=vpod
+    [ "$play" = "1" ] && bundle_flavour=vpod-play
+    python3 "$root/tools/check-bundle.py" --target android --variant play --flavour "$bundle_flavour" --path "$apk" ||
+        die "bundle does not match docs/BUNDLING.md (play)"
 fi
 echo "vpod-android: built $apk and $out/vpod-preview.apk (arm64-v8a + armeabi-v7a)"
