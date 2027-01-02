@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RVX_HEADER = ROOT / "repriseOS-extensions" / "extensions" / "report-bug" / "qr_data.h"
-HELPER_HEADER = ROOT / "repriseOS-extensions" / "extensions" / "iridium-credits-help" / "qr_data.h"
+HELPER_HEADER = ROOT / "repriseOS-extensions" / "extensions" / "credits-help" / "qr_data.h"
 ROCKBOX_HEADER = ROOT / "firmware" / "rockbox-plugins" / "report_bug_qr.h"
 
 ISSUES_URL = "https://github.com/ryan-specter/y2linux-vpod/issues"

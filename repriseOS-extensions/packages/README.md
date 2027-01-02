@@ -12,7 +12,7 @@ fallback.
   components.
 - `*.rvx`: our own extensions, ready to install:
   `better-keyboard`, `bluetooth`, `ext-diag`, `extension-manager`,
-  `iridium-credits-help`, `power-off`, `reprise-update`, `usb-sync-charge`,
+  `credits-help`, `power-off`, `reprise-update`, `usb-sync-charge`,
   `voice-memos`, `wifi`, `y2-radio`, `youtube-music`.
 - `linux/youtube-music.tar.gz`: the YouTube Music Linux payload. It contains
   `usr/bin/iridium-youtube-ctl`, `usr/bin/podium-youtube` and
