@@ -316,7 +316,13 @@ if [ "${VPOD_STORE_BUILD:-0}" = "1" ]; then
         "$root/tools/games-preinstall" --variant store --catalog-json "$res/platform/macos/.build/games-homebrew.json" || true
 fi
 if [ "${VPOD_STORE_BUILD:-0}" = "1" ] && [ -f "$root/tools/store-copy.json" ]; then
-    cp "$root/tools/store-copy.json" "$res/store-copy.json"
+    # vPod Play store boots RepriseOS, so its listing copy says so; a vPod
+    # store build boots Rockbox (docs/BUNDLING.md, tools/vpod-store-copy).
+    if [ "$play_flavour" = "1" ] && [ -x "$root/tools/vpod-store-copy" ]; then
+        "$root/tools/vpod-store-copy" --flavour vpod-play > "$res/store-copy.json"
+    else
+        cp "$root/tools/store-copy.json" "$res/store-copy.json"
+    fi
 fi
 cp "$root/tools/make-firmware-disk.py" "$res/tools/make-firmware-disk.py"
 chmod +x "$res/tools/make-firmware-disk.py"

@@ -68,12 +68,7 @@ fascia over the guest's live `IPF1`/`IPE1` stream.
   once and leaves out the ones listed in `excluded-extensions.txt` (Y2 hardware,
   YouTube Music, online updates and others that need Iridium). In the direct
   build, Device > Get More (Cmd+G) installs and removes extensions, games and
-  apps from the RepriseOS catalog, with their dependencies. **Games** is one
-  combined list of RepriseOS homebrew games and click-wheel archive games
-  sorted by name, ending with **Install from File…** (a local unencrypted zip
-  or `.ipg`). Opening Get More refreshes the online catalogs first so newly
-  listed homebrew games appear; when the catalog cannot be reached the Games
-  submenu says so and Install from File… is the row that works. The top control bar
+  apps from the RepriseOS catalog, with their dependencies. The top control bar
   carries a **+** button between the firmware pill and Audio that opens the
   same Get More menu; it is shown only when the guest firmware supports Get
   More (RepriseOS in the direct build) and is disabled while the Finder drive is

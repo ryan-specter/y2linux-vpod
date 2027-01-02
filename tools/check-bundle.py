@@ -171,7 +171,9 @@ def check(policy: dict, target: str, variant: str, entries: list[tuple[str, int]
     warnings: list[dict] = []
     if klass_name in ("store", "store-play"):
         strict = target in policy.get("store_copy", {}).get("strict_targets", [])
-        copy_failures, copy_warnings = check_store_copy(policy, entries, strict)
+        copy_failures, copy_warnings = check_store_copy(
+            policy, entries, strict,
+            klass.get("default_guest") if klass_name == "store-play" else None)
         failures += copy_failures
         warnings += copy_warnings
 
@@ -188,14 +190,15 @@ COPY_KEYS = ("description", "default_guest")
 
 
 def check_store_copy(policy: dict, entries: list[tuple[str, int]],
-                     strict: bool = True) -> tuple[list[dict], list[dict]]:
-    """Store copy must carry the mandated description, boot Rockbox and stay
-    free of iPod / Apple / osos / 2.0.5 in app metadata. App Store targets are
-    strict (a hit fails the build); a Play Store variant may name them, so a
-    hit is a warning there and the in-app copy stays clean anyway."""
+                     strict: bool = True, want_guest: str | None = None) -> tuple[list[dict], list[dict]]:
+    """Store copy must carry the mandated description, boot the class's default
+    guest and stay free of iPod / Apple / osos / 2.0.5 in app metadata. A vPod
+    store variant boots Rockbox; a vPod Play store variant boots RepriseOS.
+    App Store targets are strict (a hit fails the build); a Play Store variant
+    may name them, so a hit is a warning there and the in-app copy stays clean."""
     copy = policy.get("store_copy", {})
     want_desc = copy.get("description", "")
-    want_guest = copy.get("default_guest", "Rockbox")
+    want_guest = want_guest or copy.get("default_guest", "Rockbox")
     terms = [str(t).lower() for t in copy.get("forbid_terms", [])]
     failures: list[dict] = []
     warnings: list[dict] = []
@@ -216,6 +219,10 @@ def check_store_copy(policy: dict, entries: list[tuple[str, int]],
         if copy_json.get("default_guest") != want_guest:
             failures.append({"id": "store-copy-default-guest", "what": "default guest",
                              "expected": want_guest, "found": copy_json.get("default_guest", "(missing)")})
+        play = copy_json.get("play")
+        if want_guest == "RepriseOS" and isinstance(play, dict) and play.get("default_guest") != want_guest:
+            failures.append({"id": "store-copy-play-default-guest", "what": "vPod Play default guest",
+                             "expected": want_guest, "found": play.get("default_guest", "(missing)")})
 
     blobs = []
     if data:
