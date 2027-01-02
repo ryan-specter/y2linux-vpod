@@ -309,4 +309,7 @@ echo "17. Checking the vPod Play main window catalogue join and install phases..
 "$here/test-preinstall-games.sh"
 "$here/test-play-catalog.sh"
 
+echo "18. Checking the shared install-progress contract (bytes + ETA, docs/INSTALL-PROGRESS.md)..."
+"$here/../../tools/test-install-progress.sh"
+
 echo "test-macos-host: PASS"
