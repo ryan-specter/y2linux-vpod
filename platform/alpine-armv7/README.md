@@ -75,9 +75,11 @@ and persistence.
 
 ## vPod Play (games-centric mode)
 
-`vpod-host --play` (or `VPOD_PLAY=1`) opens the Play shelf instead of starting
-the full Classic immediately. The Quick Menu **PLAY: OFF/ON/SHELF** row enters
-and leaves the shelf, including from inside a running session. It shows
+vPod Play is its own variety: `vpod-host --play` (or `VPOD_PLAY=1`, the Play
+launcher) opens the Play shelf instead of starting the full Classic
+immediately. The regular vPod Quick Menu has no Play row (games live under
+Get More); in the Play shelf the Quick Menu **PLAY: ON/SHELF** row returns to
+the shelf or leaves Play. It shows
 installed games from `<drive>/Reprise/Games` as artwork tiles with name,
 version, developer/publisher, release date and description. Metadata comes
 from each installed game's `Manifest.plist`, `iTunesMetaData` and

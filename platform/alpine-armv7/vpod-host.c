@@ -329,11 +329,18 @@ static int gx_pause_row(const HostState *h) { (void)h; return 6; }
 static int gx_save_row(const HostState *h) { (void)h; return 7; }
 static int gx_load_row(const HostState *h) { (void)h; return 8; }
 static int gx_rewind_row(const HostState *h) { (void)h; return 9; }
+/* vPod Play is its own variety (--play / VPOD_PLAY=1), so the regular vPod
+ * Quick Menu has no Play row; in Play mode the row stays as the Play
+ * variety's own control. */
+static int play_row_visible(const HostState *h) { return h->play_mode; }
 static int play_row_index(const HostState *h) { (void)h; return 10; }
-static int store_dev_row_index(const HostState *h) { (void)h; return 11; }
+static int after_play_row(const HostState *h) {
+    return play_row_index(h) + (play_row_visible(h) ? 1 : 0);
+}
+static int store_dev_row_index(const HostState *h) { return after_play_row(h); }
 static int update_row_visible(const HostState *h) { return !h->store_build; }
 static int storage_row_index(const HostState *h) {
-    return play_row_index(h) + 1 + (h->store_build ? 1 : 0);
+    return after_play_row(h) + (h->store_build ? 1 : 0);
 }
 static int calendar_row_index(const HostState *h) {
     return storage_row_index(h) + 1;
@@ -404,7 +411,7 @@ static void quick_menu_label(const HostState *h, int idx, char *buf, size_t cap)
             snprintf(buf, cap, "REWIND BACK (%d)", h->gx_rewind_frames);
         else
             snprintf(buf, cap, "REWIND BACK");
-    } else if (idx == play_row_index(h)) {
+    } else if (play_row_visible(h) && idx == play_row_index(h)) {
         const char *state = !h->play_mode ? "OFF" : (h->play_running ? "SHELF" : "ON");
         snprintf(buf, cap, "PLAY: %s", state);
     } else if (h->store_build && idx == store_dev_row_index(h)) {
@@ -3271,7 +3278,7 @@ static int quick_menu_activate(HostState *h, int idx, int restart_runner) {
         if (h->gaming_extras && h->running) gx_send(h, "load", "quick");
     } else if (idx == gx_rewind_row(h)) {
         if (h->gaming_extras && h->running) gx_send(h, "rewind", "back");
-    } else if (idx == play_row_index(h)) {
+    } else if (play_row_visible(h) && idx == play_row_index(h)) {
         if (h->play_mode && h->play_running) {
             stop_runner(h);
             h->play_running = 0;
@@ -3447,13 +3454,19 @@ static int run_self_test(void) {
         g_host.system = SYS_REPRISE;
         g_host.repriseos = 1;
         if (g_host.store_build && !g_host.dev_unlocked &&
-            quick_menu_count(&g_host) != 16) return 93;  /* App Store build: no toggle */
+            quick_menu_count(&g_host) != 15) return 93;  /* App Store build: no toggle */
         g_host.dev_unlocked = 1;
-        if (quick_menu_count(&g_host) != 17) return 93;
+        if (quick_menu_count(&g_host) != 16) return 93;
         quick_menu_label(&g_host, calendar_row_index(&g_host), lbl, sizeof lbl);
         if (strcmp(lbl, "CALENDAR: IMPORT") != 0) return 111;
+        /* Regular vPod has no Play row; the vPod Play variety shows its own. */
         quick_menu_label(&g_host, play_row_index(&g_host), lbl, sizeof lbl);
-        if (strcmp(lbl, "PLAY: OFF") != 0) return 148;
+        if (strcmp(lbl, "PLAY: OFF") == 0) return 148;
+        g_host.play_mode = 1;
+        if (quick_menu_count(&g_host) != 17) return 151;
+        quick_menu_label(&g_host, play_row_index(&g_host), lbl, sizeof lbl);
+        if (strncmp(lbl, "PLAY: ", 6) != 0) return 152;
+        g_host.play_mode = 0;
         if (!g_host.store_build) {
             quick_menu_label(&g_host, update_row_index(&g_host), lbl, sizeof lbl);
             if (strcmp(lbl, "UPDATE: REPRISEO") != 0) return 149;
