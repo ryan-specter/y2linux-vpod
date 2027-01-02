@@ -220,8 +220,10 @@ handling `WM_POINTER` for touch, so a tap does not double-fire.
 
 ## vPod Play (games shelf)
 
-Quick Menu has **vPod Play Mode (games shelf)**. It stops the guest and shows
-the installed games from `<drive>\Reprise\Games` in place of the guest screen,
+vPod Play is its own variety: start vPod with `VPOD_PLAY=1` or `--play` (the
+Play launcher) to open the games shelf. The regular vPod Quick Menu has no
+vPod Play row; games live under Get More. In vPod Play the shelf replaces the
+guest screen and shows the installed games from `<drive>\Reprise\Games`:
 with each game's icon (`iTunesArtwork`), name, version, developer/publisher,
 release date and description. Metadata comes from `Manifest.plist`,
 `iTunesMetaData` and `iTunesArtwork` inside the installed bundle, enriched by
@@ -234,10 +236,11 @@ zip picker in Store builds. Launching writes
 `play-launcher.rvx` beside the exe into `<drive>\Reprise\Extensions`, seeds
 `<drive>\Reprise\Firmware\reprise.bin` and the bundled extensions, then starts
 the guest straight into the game through the RepriseOS `play-launcher`
-extension. The Quick Menu also offers **Back to vPod Play Shelf** while a game
-runs (the guest stops and the shelf returns) and the Play mode choice is
-persisted as `play_mode=1|0` in `settings.ini`. In a Store build, firmware must
-first be imported from Developer Menu; the shelf then switches to RepriseOS.
+extension. In vPod Play the Quick Menu offers **Back to vPod Play Shelf** while
+a game runs (the guest stops and the shelf returns), **Expose Full Firmware in
+Play** and **Leave vPod Play (full vPod)**; the Play choice is persisted as
+`play_mode=1|0` in `settings.ini`. In a Store build, firmware must first be
+imported from Developer Menu; the shelf then switches to RepriseOS.
 
 ## Self-update
 

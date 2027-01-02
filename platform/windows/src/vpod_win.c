@@ -2594,13 +2594,15 @@ static void show_quick_menu_at(AppState *a, POINT screen_pt, int include_quit) {
                 "Trackpad Wheel Mode");
     AppendMenuA(menu, MF_STRING | (a->mouse_lock_enabled ? MF_CHECKED : 0), 209, "Mouse Lock");
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
-    AppendMenuA(menu, MF_STRING | (a->play_mode ? MF_CHECKED : 0), 217,
-                a->play_mode ? "vPod Play Mode (leave to full vPod)" : "vPod Play Mode (games shelf)");
-    if (a->play_mode && a->play_running)
-        AppendMenuA(menu, MF_STRING, 218, "Back to vPod Play Shelf");
-    if (a->play_mode)
+    /* vPod Play is its own variety (started with VPOD_PLAY=1 or --play): the
+     * regular vPod Quick Menu has no vPod Play row. */
+    if (a->play_mode) {
+        AppendMenuA(menu, MF_STRING | MF_CHECKED, 217, "Leave vPod Play (full vPod)");
+        if (a->play_running)
+            AppendMenuA(menu, MF_STRING, 218, "Back to vPod Play Shelf");
         AppendMenuA(menu, MF_STRING | (a->play_expose ? MF_CHECKED : 0), 219,
                     "Expose Full Firmware in Play");
+    }
     AppendMenuA(menu, MF_STRING | (a->gaming_extras ? MF_CHECKED : 0), 220,
                 "Gaming Extras (save states, pause, rewind)");
     if (a->gaming_extras) {
@@ -3364,7 +3366,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR cmdline, int show) {
-    (void)hprev; (void)cmdline;
+    (void)hprev;
     memset(&g_app, 0, sizeof g_app);
     InitializeCriticalSection(&g_app.fb_lock);
     init_layout(&g_app);
@@ -3408,6 +3410,15 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR cmdline, int show) {
      * stock firmware. */
     g_app.repriseos = vpod_settings_get_bool(g_app.settings_path, "repriseos", 1);
     g_app.play_mode = vpod_settings_get_bool(g_app.settings_path, "play_mode", 0);
+    {
+        /* vPod Play is its own variety: its launcher starts vPod with
+         * VPOD_PLAY=1 or --play; the regular app never shows a Play row. */
+        const char *play_env = getenv("VPOD_PLAY");
+        int play_launch = (play_env && *play_env &&
+                           (strcmp(play_env, "1") == 0 || _stricmp(play_env, "true") == 0)) ||
+                          (cmdline && strstr(cmdline, "--play") != NULL);
+        if (play_launch) g_app.play_mode = 1;
+    }
     g_app.play_expose = vpod_settings_get_bool(g_app.settings_path, "play_expose", 0);
     g_app.gaming_extras = vpod_gaming_setting_get(g_app.settings_path, g_app.play_mode);
     g_app.onboarded = vpod_settings_get_int(g_app.settings_path, "onboarded", -1) > 0;
