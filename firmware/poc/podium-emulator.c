@@ -1582,6 +1582,7 @@ static int start_setup(const char *why)
 #define FRAMEOUT_EVENT_RADIO 4       /* value: the radio menu page (0 top, 1 Bluetooth, 2 Wi-Fi, 3 Wi-Fi setup, 4 Audio Output, 5 YouTube Music) */
 #define FRAMEOUT_EVENT_AUDIO_RATE 5  /* value: I2S sample rate in Hz */
 #define FRAMEOUT_EVENT_GAME 6        /* value: 0; the guest asked Iridium to install the requested games */
+#define FRAMEOUT_EVENT_PLAYSTATE 10  /* value: 1 the guest's audio is playing, 0 paused or stopped */
 
 /* ---- Radio menu ----
  *
@@ -1642,7 +1643,9 @@ static struct {
     long long guest_lit_at_ms; /* when the guest last turned its light on */
     long long guest_timeout_ms; /* learned guest backlight timeout, 0 if unknown */
     int wake_pending;        /* a host wake waits for hal_poll to write it */
-} hal = { 0, 0, 0, 32, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0 };
+    int playing;             /* the guest's audio is playing (FRAMEOUT_EVENT_PLAYSTATE) */
+    int idle_lit;            /* guest light off while playing: panel holds the idle floor */
+} hal = { 0, 0, 0, 32, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 0, 0 };
 
 /* A locked wake press was not sent to the guest; drop its repeats and release
  * as well so the guest does not see a key-up without a key-down. */
@@ -1770,6 +1773,14 @@ static long long now_ms(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+
+/* The guest's own idle state after its backlight goes off (Now Playing dimmed,
+ * then its idle status/time screen) is drawn for the transflective LCD, which
+ * needs no light. The Y2 panel is backlit, so a dark panel hides the guest's
+ * own idle frame. While the guest plays, hold its own idle dim (OSOS level 3 of
+ * 32) instead of switching the panel off; any input wakes the guest and its own
+ * brightness level replaces it. */
+#define IDLE_TRANSFLECTIVE_LEVEL 3u
 
 /* Light the panel for a host wake and let hal_poll() apply it on the next turn.
  * The guest keeps its own screen-off state, so its next backlight request is 0;
@@ -2056,6 +2067,11 @@ static void hal_poll(struct runtime *runtime)
         iridium_overlay_chord_reset(&radio.chord);
         if (!hal.held)
             hal_wake_panel();
+        else if (hal.idle_lit) {
+            hal.idle_lit = 0;
+            hal.dark = 1;
+            backlight_write(0);
+        }
         logline("hold: guest %s", hal.held ? "on" : "off");
     }
     if (radio.pid > 0)                   /* the radio menu keeps the panel lit */
@@ -2073,8 +2089,13 @@ static void hal_poll(struct runtime *runtime)
     if (!hal.dark && hal.wake_until_ms && now_ms() >= hal.wake_until_ms) {
         hal.wake_until_ms = 0;
         if (hal.guest_level == 0) {
-            hal.dark = 1;                /* the guest turned its light off */
-            backlight_write(0);
+            if (hal.playing && !hal.held) {
+                hal.idle_lit = 1;        /* keep the guest's idle screen readable */
+                backlight_write(IDLE_TRANSFLECTIVE_LEVEL);
+            } else {
+                hal.dark = 1;            /* the guest turned its light off */
+                backlight_write(0);
+            }
         }
     }
     /* Some guests time the display out without a backlight write the front
@@ -2088,6 +2109,7 @@ static void hal_poll(struct runtime *runtime)
      * left the guest on a black display. */
     if (keep_awake_forced() && (hal.dark || guest_screen_off())) {
         hal.dark = 0;
+        hal.idle_lit = 0;
         hal.wake_until_ms = 0;
         backlight_write(hal_wake_level());
     }
@@ -2107,9 +2129,14 @@ static void hal_poll(struct runtime *runtime)
         }
         hal.bl_cand = 0;
         hal.bl_cand_owner = 0;
-        hal.dark = 1;
-        backlight_write(0);
-        logline("screen: guest display off");
+        if (hal.playing && !hal.held) {
+            hal.idle_lit = 1;
+            backlight_write(IDLE_TRANSFLECTIVE_LEVEL);
+        } else {
+            hal.dark = 1;
+            backlight_write(0);
+            logline("screen: guest display off");
+        }
     }
 audio:
     if (hal.route_dirty && now_ms() >= route_retry_at_ms) {
@@ -2236,6 +2263,18 @@ static void hal_event(uint16_t kind, uint32_t value)
             hal.attenuation = att;
             hal.volume_dirty = 1;
         }
+    } else if (kind == FRAMEOUT_EVENT_PLAYSTATE) {
+        hal.playing = value ? 1 : 0;
+        if (!hal.playing && hal.idle_lit) {
+            /* Playback paused or stopped with the guest's light still off: the
+             * while-playing idle screen no longer applies, so the panel goes
+             * dark as it did before. */
+            hal.idle_lit = 0;
+            if (!hal.dark && hal.guest_level == 0) {
+                hal.dark = 1;
+                backlight_write(0);
+            }
+        }
     } else if (kind == FRAMEOUT_EVENT_AUDIO_RATE) {
         if (value >= 8000u && value <= 96000u)
             guest_audio_rate = value;
@@ -2288,6 +2327,7 @@ static void hal_event(uint16_t kind, uint32_t value)
                 hal.bl_lit_ms = now_ms();
             hal.guest_lit = 1;
             hal.dark = 0;
+            hal.idle_lit = 0;
             hal.wake_until_ms = 0;
             hal.wake_pending = 0;
         } else if (!hal.guest_lit) {
@@ -2325,8 +2365,16 @@ static void hal_event(uint16_t kind, uint32_t value)
             }
             hal.guest_level = level;
             if (!hal.dark) {
-                backlight_write(0);
-                hal.dark = 1;
+                if (level == 0 && hal.playing && !hal.held) {
+                    /* The guest's own idle state while playing (light off): keep
+                     * its status/time frame readable on the backlit panel. */
+                    hal.idle_lit = 1;
+                    backlight_write(IDLE_TRANSFLECTIVE_LEVEL);
+                } else {
+                    hal.idle_lit = 0;
+                    backlight_write(0);
+                    hal.dark = 1;
+                }
             }
             return;
         }
@@ -2344,6 +2392,7 @@ static void hal_event(uint16_t kind, uint32_t value)
             (level > 3 && level >= hal.last_level))
             hal.last_level = level;
         hal.guest_level = level;
+        hal.idle_lit = 0;
         hal.bl_cand = level;
         hal.bl_cand_owner = owner_input;
         hal.bl_cand_ms = now_ms();
@@ -2409,9 +2458,16 @@ static char hal_power_pressed(void)
      * began in a pocket. */
     iridium_overlay_chord_reset(&radio.chord);
     /* Entering hold leaves the panel as it is; releasing hold while it is dark
-     * brings the panel back so the player is usable again. */
+     * brings the panel back so the player is usable again. A locked panel does
+     * not hold the playing idle floor: hold is the lock screen, not the idle
+     * status/time display. */
     if (!hal.held)
         hal_wake_panel();
+    else if (hal.idle_lit) {
+        hal.idle_lit = 0;
+        hal.dark = 1;
+        backlight_write(0);
+    }
     logline("hold: %s", hal.held ? "on" : "off");
     return hal.held ? 'L' : 'U';
 }
@@ -2441,6 +2497,8 @@ static char hal_hold_reset(void)
     hal.bl_cand_owner = 0;
     hal.wake_pending = 0;
     hal.wake_until_ms = 0;
+    hal.playing = 0;
+    hal.idle_lit = 0;
     guest_power_reset();             /* the previous guest's screen-off is stale */
     backlight_write(hal_wake_level()); /* the guest's boot screen must be visible */
     logline("screen: guest start");

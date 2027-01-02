@@ -1,0 +1,39 @@
+{
+  "app_name": "vPod",
+  "display_name": "vPod — Digital Audio Player",
+  "subtitle": "Digital audio player emulator",
+  "description": "Digital audio player emulator with support for Click Wheel Games",
+  "default_guest": "Rockbox",
+  "guests": [
+    "Rockbox",
+    "PodBox",
+    "RockPod"
+  ],
+  "unlock_guest": {
+    "name": "RepriseOS",
+    "needs": "reprise.bin",
+    "how": "Import your own reprise.bin in Settings & Developer > Import RepriseOS Firmware."
+  },
+  "play": {
+    "description": "Digital audio player emulator with support for Click Wheel Games",
+    "default_guest": "RepriseOS",
+    "guests": [
+      "RepriseOS"
+    ],
+    "homebrew_catalog": true,
+    "clickwheel_games": "from a user-provided file only"
+  },
+  "import_unlocks": {
+    "vpod": {
+      "guest": "RepriseOS",
+      "accepts": [
+        "reprise.bin",
+        "an unencrypted firmware zip"
+      ]
+    },
+    "vpod-play": {
+      "guest": "RepriseOS",
+      "default": true
+    }
+  }
+}

@@ -401,6 +401,21 @@ static int mp4_read(FILE *f, struct track *t)
     return 0;
 }
 
+/* True when the first track's sample entry is 'alac' (Apple Lossless). */
+static int mp4_is_alac(FILE *f, struct track *t)
+{
+    uint32_t moov_n, n;
+    long moov = mp4_find(f, 0, (long)t->size, "moov", &moov_n);
+    if (!moov) return 0;
+    long trak = mp4_find(f, moov, moov + moov_n, "trak", &n), e = trak + n;
+    long a = trak ? mp4_find(f, trak, e, "mdia", &n) : 0;
+    if (a) { e = a + n; a = mp4_find(f, a, e, "minf", &n); }
+    if (a) { e = a + n; a = mp4_find(f, a, e, "stbl", &n); }
+    if (a) { e = a + n; a = mp4_find(f, a, e, "stsd", &n); }
+    if (!a) return 0;
+    return mp4_find(f, a + 8, a + n, "alac", &n) != 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* WAV                                                                 */
 /* ------------------------------------------------------------------ */
@@ -426,6 +441,48 @@ static int wav_read(FILE *f, struct track *t)
         }
     }
     return -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* AIFF                                                                */
+/* ------------------------------------------------------------------ */
+
+/* 80-bit IEEE extended sample rate (the COMM chunk's last ten bytes). */
+static uint32_t aiff_rate(const uint8_t *b)
+{
+    int exp = ((b[0] & 0x7f) << 8) | b[1];
+    uint32_t mant = (uint32_t)b[2] << 24 | (uint32_t)b[3] << 16 | (uint32_t)b[4] << 8 | b[5];
+    if (exp < 16383) return 0;
+    int sh = exp - 16383;
+    if (sh > 31) return 0;
+    double v = (double)mant / (double)(1u << (31 - sh));
+    return (uint32_t)(v + 0.5);
+}
+
+/* Duration, rate and channels of an AIFF/AIFC file from its COMM chunk. */
+static int aiff_read(FILE *f, struct track *t)
+{
+    uint8_t h[12], c[8], b[18];
+    uint32_t frames = 0, rate = 0;
+    unsigned ch = 0;
+    if (fread(h, 1, 12, f) != 12 || memcmp(h, "FORM", 4) ||
+        (memcmp(h + 8, "AIFF", 4) && memcmp(h + 8, "AIFC", 4))) return -1;
+    while (fread(c, 1, 8, f) == 8) {
+        uint32_t n = (uint32_t)c[4] << 24 | (uint32_t)c[5] << 16 | (uint32_t)c[6] << 8 | c[7];
+        if (!memcmp(c, "COMM", 4) && n >= 18 && fread(b, 1, 18, f) == 18) {
+            ch = (unsigned)b[0] << 8 | b[1];
+            frames = (uint32_t)b[2] << 24 | (uint32_t)b[3] << 16 | (uint32_t)b[4] << 8 | b[5];
+            rate = aiff_rate(b + 8);
+            break;
+        }
+        if (!memcmp(c, "SSND", 4)) break;
+        fseek(f, (long)n + (n & 1), SEEK_CUR);
+    }
+    if (!ch || !frames || !rate) return -1;
+    t->rate = rate;
+    t->ms = (uint32_t)((uint64_t)frames * 1000u / rate);
+    t->kbps = 0;
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -457,6 +514,8 @@ static void add_file(const char *path, const char *name, uint32_t size, uint32_t
         strcpy(t->ext, book ? "M4B" : "M4A");
         t->type_code = book ? "M4B " : "M4A ";
         t->type_text = book ? "AAC audio book file" : "AAC audio file";
+        if (!book && ok && mp4_is_alac(f, t))
+            t->type_text = "Apple Lossless audio file";
         if (book) t->media = MEDIA_AUDIOBOOK;
     } else if (!strcasecmp(dot, ".m4v") || !strcasecmp(dot, ".mp4")) {
         /* A video file is always listed under Videos > Movies. */
@@ -466,6 +525,9 @@ static void add_file(const char *path, const char *name, uint32_t size, uint32_t
     } else if (!strcasecmp(dot, ".wav")) {
         ok = wav_read(f, t) == 0 && t->ms > 0;
         strcpy(t->ext, "WAV"); t->type_code = "WAV "; t->type_text = "WAV audio file";
+    } else if (!strcasecmp(dot, ".aif") || !strcasecmp(dot, ".aiff")) {
+        ok = aiff_read(f, t) == 0 && t->ms > 0;
+        strcpy(t->ext, "AIFF"); t->type_code = "AIFF"; t->type_text = "AIFF audio file";
     }
     fclose(f);
     if (!ok) return;
@@ -785,6 +847,7 @@ static int supported(const char *name)
     const char *dot = strrchr(name, '.');
     return dot && (!strcasecmp(dot, ".mp3") || !strcasecmp(dot, ".m4a") ||
                    !strcasecmp(dot, ".m4b") || !strcasecmp(dot, ".wav") ||
+                   !strcasecmp(dot, ".aif") || !strcasecmp(dot, ".aiff") ||
                    !strcasecmp(dot, ".m4v") || !strcasecmp(dot, ".mp4"));
 }
 

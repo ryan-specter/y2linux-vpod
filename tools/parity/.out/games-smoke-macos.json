@@ -1,0 +1,18 @@
+{
+  "check": "games-smoke",
+  "host": "macos",
+  "status": "pass",
+  "detail": "6/6 titles installed, launched and advanced frames over the driven window; click-wheel 4/4, RepriseOS homebrew 2/2",
+  "evidence": "tools/parity/.out/evidence/games-smoke-macos/summary.json",
+  "at": "2027-01-01T13:11:32Z",
+  "rows": {
+    "games": {
+      "status": "pass",
+      "detail": "4/4 click-wheel titles installed, launched and advanced frames"
+    },
+    "homebrew": {
+      "status": "pass",
+      "detail": "2/2 RepriseOS homebrew titles installed, launched and advanced frames"
+    }
+  }
+}

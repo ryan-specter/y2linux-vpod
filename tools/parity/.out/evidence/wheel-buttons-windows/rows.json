@@ -1,0 +1,12 @@
+{
+  "wheel": {
+    "status": "pass",
+    "detail": "Windows portable input test PASS (native /usr/bin/clang, vpod_input.c: wire positions 0..119, trackpad sectors Menu/Next/Play/Prev, hold/tap, toolbar); cross-build: Docker vpod-mingw:latest cross-compiled test-input.exe (not executed: no Windows/Wine on this Mac)",
+    "evidence": "tools/parity/.out/logs/wheel-buttons-windows.log"
+  },
+  "buttons": {
+    "status": "pass",
+    "detail": "Windows portable input test PASS (native /usr/bin/clang, vpod_input.c: wire positions 0..119, trackpad sectors Menu/Next/Play/Prev, hold/tap, toolbar); cross-build: Docker vpod-mingw:latest cross-compiled test-input.exe (not executed: no Windows/Wine on this Mac)",
+    "evidence": "tools/parity/.out/logs/wheel-buttons-windows.log"
+  }
+}

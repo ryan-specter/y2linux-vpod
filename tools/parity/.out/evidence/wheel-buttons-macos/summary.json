@@ -1,0 +1,327 @@
+{
+  "check": "wheel-buttons",
+  "host": "macos",
+  "status": "pass",
+  "detail": "headless Classic runner + RepriseOS (real guest, folder drive, 2 WAV tracks, boot 2.5s); 27/27 checks pass; guest stayed awake (no display-blank park)",
+  "evidence": "tools/parity/.out/evidence/wheel-buttons-macos/report.txt",
+  "at": "2027-01-01T13:12:32Z",
+  "rows": {
+    "wheel": {
+      "status": "pass",
+      "detail": "9/9 checks pass",
+      "evidence": "tools/parity/.out/evidence/wheel-buttons-macos/report.txt"
+    },
+    "buttons": {
+      "status": "pass",
+      "detail": "18/18 checks pass",
+      "evidence": "tools/parity/.out/evidence/wheel-buttons-macos/report.txt"
+    }
+  },
+  "checks": [
+    {
+      "name": "select_language",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Select opened the menu: diff 6561 px, highlight row 0->0, guest read Select packet; keys[]",
+      "frames": [
+        "01-language.png",
+        "02-after-select.png"
+      ],
+      "trace": "wheel: emit 8000011a pos=0 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41234474628\nwheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41234474635\nwheel: read data 8000011a pos=0 t=41234474647\nwheel: irq=0 enable=00000001 status=00000000 t=41234474653\nwheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41234474657\nwheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41234474664\naudio: guest now playing (first non-silent samples)\nwheel: emit 8000001a pos=0 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41234725378\nwheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41234725394\nwheel: read data 8000001a pos=0 t=41234725433"
+    },
+    {
+      "name": "menu_root",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Menu walked to the main-menu root (step diffs [6561, 0]; root Menu no-op), highlight row 0; guest read Menu packets",
+      "frames": [
+        "03-main.png"
+      ],
+      "trace": "wheel: emit 8000101a pos=0 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41235748848\nwheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41235748852\nwheel: read data 8000101a pos=0 t=41235748862\nwheel: irq=0 enable=00000001 status=00000000 t=41235748866\nwheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41235748870\nwheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41235748874\naudio: guest now playing (first non-silent samples)\nwheel: emit 8000001a pos=0 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41235916459\nwheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41235916469\nwheel: read data 8000001a pos=0 t=41235916486"
+    },
+    {
+      "name": "wheel_e1",
+      "row": "wheel",
+      "ok": true,
+      "detail": "wheel 'e' moved selection row 0->2, frame diff 17508 px, guest read 6 ring packets pos 0->12",
+      "frames": [
+        "03-main.png",
+        "05-wheel-e1.png"
+      ],
+      "trace": "wheel: emit c000001a pos=0 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41240145738\nwheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41240145744\nwheel: key e touch=1 queue=0 move=8 unread=1 next=41240165694 now=41240145694\nwheel: key e touch=1 queue=0 move=8 unread=1 next=41240165694 now=41240145694\nwheel: read data c000001a pos=0 t=41240145762\nwheel: irq=0 enable=00000001 status=00000000 t=41240145767\nwheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41240145771\nwheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41240145775\nwheel: emit c004001a pos=4 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41240165759\nwheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41240165765"
+    },
+    {
+      "name": "wheel_e2",
+      "row": "wheel",
+      "ok": true,
+      "detail": "second wheel 'e' moved selection row 2->3, frame diff 19026 px, guest read 6 ring packets",
+      "frames": [
+        "06-wheel-e2.png"
+      ],
+      "trace": "wheel: emit c00c001a pos=12 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41241732176\nwheel: key e touch=1 queue=0 move=8 unread=1 next=41241752158 now=41241732158\nwheel: key e touch=1 queue=0 move=8 unread=1 next=41241752158 now=41241732158\nwheel: read data c00c001a pos=12 t=41241732196\nwheel: irq=0 enable=00000001 status=00000000 t=41241732201\nwheel: emit c010001a pos=16 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41241752214\nwheel: read data c010001a pos=16 t=41241752222\nwheel: irq=0 enable=00000001 status=00000000 t=41241752227\nwheel: emit c012001a pos=18 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41241756227"
+    },
+    {
+      "name": "wheel_q1",
+      "row": "wheel",
+      "ok": true,
+      "detail": "wheel 'q' moved selection row 3->2, frame diff 19026 px, guest read 6 ring packets pos 24->12",
+      "frames": [
+        "07-wheel-q1.png"
+      ],
+      "trace": "wheel: emit c018001a pos=24 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41243268864\nwheel: key q touch=1 queue=0 move=-8 unread=1 next=41243288842 now=41243268842\nwheel: key q touch=1 queue=0 move=-8 unread=1 next=41243288842 now=41243268842\nwheel: read data c018001a pos=24 t=41243268883\nwheel: irq=0 enable=00000001 status=00000000 t=41243268889\nwheel: emit c014001a pos=20 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41243288935\nwheel: read data c014001a pos=20 t=41243288944\nwheel: irq=0 enable=00000001 status=00000000 t=41243288950\nwheel: emit c012001a pos=18 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41243292996"
+    },
+    {
+      "name": "select_music",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Select opened Music: diff 16117 px, highlight row 0, guest read Select packet; keys[]",
+      "frames": [
+        "08-row0.png",
+        "09-music.png"
+      ],
+      "trace": "wheel: emit 8054011a pos=84 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41245893802\nwheel: read data 8054011a pos=84 t=41245893881\nwheel: irq=0 enable=00000001 status=00000000 t=41245893907\nkey: present 44 ms after the key\nwheel: emit 8054001a pos=84 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41246144685\nwheel: read data 8054001a pos=84 t=41246144734\nwheel: irq=0 enable=00000001 status=00000000 t=41246144749\nkey: present 26 ms after the key\naudio: guest playback stopped after silence"
+    },
+    {
+      "name": "select_songs",
+      "row": "buttons",
+      "ok": true,
+      "detail": "wheeled to Songs row 7 in 6 detents and Select opened the Songs list: diff 53703 px, guest read Select packet",
+      "frames": [
+        "10-songs-row.png",
+        "11-songs-list.png"
+      ],
+      "trace": "wheel: emit 803c011a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41254753768\nwheel: read data 803c011a pos=60 t=41254753869\nwheel: irq=0 enable=00000001 status=00000000 t=41254753878\naudio: guest now playing (first non-silent samples)\nwheel: emit 803c001a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41255003993\nwheel: read data 803c001a pos=60 t=41255004021\nwheel: irq=0 enable=00000001 status=00000000 t=41255004039\nkey: present 351 ms after the key\naudio: guest playback stopped after silence"
+    },
+    {
+      "name": "select_play",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Select on the first song opened Now Playing (diff 42299 px) and playback advances (progress diff 891 px over 1.2 s), guest read Select packet",
+      "frames": [
+        "11-songs-list.png",
+        "12-nowplaying.png",
+        "12b-nowplaying.png"
+      ],
+      "trace": "wheel: emit 803c011a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41256062223\nwheel: read data 803c011a pos=60 t=41256062330\nwheel: irq=0 enable=00000001 status=00000000 t=41256062336\naudio: guest now playing (first non-silent samples)\nwheel: emit 803c001a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41256313019\nwheel: read data 803c001a pos=60 t=41256313040\nwheel: irq=0 enable=00000001 status=00000000 t=41256313053\nkey: present 1027 ms after the key"
+    },
+    {
+      "name": "play_pause",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Play/Pause paused playback: top-bar icon diff 137 px, progress frozen (diff 0 px over 1.2 s), guest read Play press+release packets; keys[]",
+      "frames": [
+        "12b-nowplaying.png",
+        "13-paused.png",
+        "13b-paused.png"
+      ],
+      "trace": "wheel: emit 803c081a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41259452409\nwheel: read data 803c081a pos=60 t=41259452421\nwheel: irq=0 enable=00000001 status=00000000 t=41259452426\nwheel: emit 803c001a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41259616538\nwheel: read data 803c001a pos=60 t=41259616554\nwheel: irq=0 enable=00000001 status=00000000 t=41259616564\nkey: present 246 ms after the key"
+    },
+    {
+      "name": "play_resume",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Play/Pause resumed playback: top-bar icon diff 137 px, progress advances (diff 1179 px over 1.2 s), guest read Play packet",
+      "frames": [
+        "14-playing.png",
+        "14b-playing.png"
+      ],
+      "trace": "wheel: emit 803c081a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41261382166\nwheel: read data 803c081a pos=60 t=41261382184\nwheel: irq=0 enable=00000001 status=00000000 t=41261382192\naudio: guest now playing (first non-silent samples)\nwheel: emit 803c001a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41261551154\nwheel: read data 803c001a pos=60 t=41261551177\nwheel: irq=0 enable=00000001 status=00000000 t=41261551189\nkey: present 235 ms after the key"
+    },
+    {
+      "name": "next_track",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Next switched track: title region diff 624 px (full 1245 px), guest read Next press packet; keys[]",
+      "frames": [
+        "14b-playing.png",
+        "15-next.png"
+      ],
+      "trace": "wheel: emit 803c021a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41263307868\nwheel: read data 803c021a pos=60 t=41263307893\nwheel: irq=0 enable=00000001 status=00000000 t=41263307899\nwheel: emit 803c001a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41263476222\nwheel: read data 803c001a pos=60 t=41263476235\nwheel: irq=0 enable=00000001 status=00000000 t=41263476241\nkey: present 223 ms after the key"
+    },
+    {
+      "name": "prev_track",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Prev switched back to the previous track: title region diff 624 px (full 3658 px), guest read Prev press packet; keys[]",
+      "frames": [
+        "15-next.png",
+        "16-prev.png"
+      ],
+      "trace": "wheel: emit 803c041a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41264069289\nwheel: read data 803c041a pos=60 t=41264069299\nwheel: irq=0 enable=00000001 status=00000000 t=41264069306\nkey: present 141 ms after the key\nwheel: emit 803c001a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41264232244\nwheel: read data 803c001a pos=60 t=41264232262\nwheel: irq=0 enable=00000001 status=00000000 t=41264232271\nkey: present 85 ms after the key"
+    },
+    {
+      "name": "volume_up",
+      "row": "buttons",
+      "ok": true,
+      "detail": "V raised volume: volume bar appeared (bottom diff 5169 px, bar fill 0->4155 px)",
+      "frames": [
+        "17-before-vol.png",
+        "18-vol-up.png"
+      ],
+      "trace": "key: present 55 ms after the key"
+    },
+    {
+      "name": "volume_down",
+      "row": "buttons",
+      "ok": true,
+      "detail": "N lowered volume: volume bar shrank (bottom diff 417 px, bar fill 4155->3955 px)",
+      "frames": [
+        "18-vol-up.png",
+        "19-vol-down.png"
+      ],
+      "trace": "key: present 51 ms after the key"
+    },
+    {
+      "name": "menu_back_songs",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Menu left Now Playing for the Songs list: diff 42080 px, guest read Menu press packet; keys[]",
+      "frames": [
+        "19-vol-down.png",
+        "20-songs-list.png"
+      ],
+      "trace": "wheel: emit 803c101a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41266130390\nwheel: read data 803c101a pos=60 t=41266130413\nwheel: irq=0 enable=00000001 status=00000000 t=41266130421\nwheel: emit 803c001a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41266298141\nwheel: read data 803c001a pos=60 t=41266298165\nwheel: irq=0 enable=00000001 status=00000000 t=41266298177\nkey: present 538 ms after the key"
+    },
+    {
+      "name": "menu_back_music",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Menu returned to the Music menu with Songs row selected: diff 53810 px, highlight row 7, guest read Menu packet",
+      "frames": [
+        "20-songs-list.png",
+        "21-music.png"
+      ],
+      "trace": "wheel: emit 803c101a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41267186464\nwheel: read data 803c101a pos=60 t=41267186475\nwheel: irq=0 enable=00000001 status=00000000 t=41267186480\nwheel: emit 803c001a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41267348114\nwheel: read data 803c001a pos=60 t=41267348141\nwheel: irq=0 enable=00000001 status=00000000 t=41267348156\nkey: present 280 ms after the key"
+    },
+    {
+      "name": "menu_back_main",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Menu returned to the main menu: diff 13154 px, highlight row 0, guest read Menu packet",
+      "frames": [
+        "21-music.png",
+        "22-main.png"
+      ],
+      "trace": "wheel: emit 803c101a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41268356612\nwheel: read data 803c101a pos=60 t=41268356627\nwheel: irq=0 enable=00000001 status=00000000 t=41268356631\nwheel: emit 803c001a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41268520381\nwheel: read data 803c001a pos=60 t=41268520393\nwheel: irq=0 enable=00000001 status=00000000 t=41268520399\nkey: present 224 ms after the key"
+    },
+    {
+      "name": "chord_menu_held_wheel",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Menu held while the wheel turns: selection row 0->1, frame diff 7952 px, guest read 6 ring packets with Menu bit set",
+      "frames": [
+        "23-before-chord.png",
+        "23c-menu-held-e.png"
+      ],
+      "trace": "wheel: emit c03c101a pos=60 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41269741245\nwheel: key e touch=1 queue=0 move=8 unread=1 next=41269761226 now=41269741226\nwheel: key e touch=1 queue=0 move=8 unread=1 next=41269761226 now=41269741226\nwheel: read data c03c101a pos=60 t=41269741266\nwheel: irq=0 enable=00000001 status=00000000 t=41269741271\nwheel: emit c040101a pos=64 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41269761279\nwheel: read data c040101a pos=64 t=41269761289\nwheel: irq=0 enable=00000001 status=00000000 t=41269761296\nwheel: emit c042101a pos=66 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41269765273"
+    },
+    {
+      "name": "chord_menu_play",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Menu held + Play pressed: guest read a packet with both bits (mask 0x18, packet 0x8048181a)",
+      "frames": [
+        "23d-chord-held.png"
+      ],
+      "trace": "wheel: emit 8048181a pos=72 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41270344136\nkey: present 0 ms after the key\nwheel: read data 8048181a pos=72 t=41270344289\nwheel: irq=0 enable=00000001 status=00000000 t=41270344294"
+    },
+    {
+      "name": "chord_play_effect",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Play in the chord registered: status-bar play/pause icon diff 137 px (after the next UI repaint), audio stop logged=True",
+      "frames": [
+        "23-before-chord.png",
+        "24-chord-released.png",
+        "25-before-touch.png"
+      ],
+      "trace": "wheel: emit 803c101a pos=60 touch=0 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41269442829\nwheel: read data 803c101a pos=60 t=41269442845\nwheel: irq=0 enable=00000001 status=00000000 t=41269442851\nwheel: emit c03c101a pos=60 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41269741245\nwheel: key e touch=1 queue=0 move=8 unread=1 next=41269761226 now=41269741226\nwheel: key e touch=1 queue=0 move=8 unread=1 next=41269761226 now=41269741226\nwheel: read data c03c101a pos=60 t=41269741266\nwheel: irq=0 enable=00000001 status=00000000 t=41269741271\nwheel: emit c040101a pos=64 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41269761279"
+    },
+    {
+      "name": "touch_down",
+      "row": "wheel",
+      "ok": true,
+      "detail": "T touch-down reached the guest: read 1 touch packet(s) (0xc03c001a)",
+      "frames": [
+        "26-touch-down.png"
+      ],
+      "trace": "wheel: emit c03c001a pos=60 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41274066435\nwheel: emit 803c001a pos=60 touch=0 queue=0\nwheel: read data c03c001a pos=60 t=41274066451\nwheel: read data 803c001a pos=60 t=41274066460\nwheel: irq=0 enable=00000001 status=00000000 t=41274066464\nkey: present 25 ms after the key"
+    },
+    {
+      "name": "touch_scroll",
+      "row": "wheel",
+      "ok": true,
+      "detail": "touch T + wheel step (Te) scrolled on the same touch: row 0->1, diff 15080 px, guest read 6 touch packets pos 60->72",
+      "frames": [
+        "26-touch-down.png",
+        "27-touch-e.png"
+      ],
+      "trace": "wheel: emit c03c001a pos=60 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41274460429\nwheel: key e touch=1 queue=1 move=0 unread=1 next=41274490414 now=41274460435\nwheel: key e touch=1 queue=1 move=0 unread=1 next=41274490414 now=41274460435\nwheel: read data c03c001a pos=60 t=41274460452\nwheel: irq=0 enable=00000001 status=00000000 t=41274460457\nwheel: emit c040001a pos=64 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41274464480\nwheel: read data c040001a pos=64 t=41274464487\nwheel: irq=0 enable=00000001 status=00000000 t=41274464492\nwheel: emit c042001a pos=66 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41274468480"
+    },
+    {
+      "name": "touch_lift",
+      "row": "wheel",
+      "ok": true,
+      "detail": "T then & touch lift reached the guest: lift emitted, guest read touch packet then touch-clear packet (0xc048001a, 0x8048001a)",
+      "frames": [
+        "28-touch-lift.png"
+      ],
+      "trace": "wheel: emit c048001a pos=72 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41275094760\nwheel: touch lift\nwheel: emit 8048001a pos=72 touch=0 queue=0\nwheel: read data c048001a pos=72 t=41275094778\nwheel: read data 8048001a pos=72 t=41275094784\nwheel: irq=0 enable=00000001 status=00000000 t=41275094788\nkey: present 291 ms after the key\naudio: guest playback stopped after silence"
+    },
+    {
+      "name": "at_cw",
+      "row": "wheel",
+      "ok": true,
+      "detail": "@xx clockwise burst (16 packets +2 wire / ~20 ms): selection row 1->6, diff 18094 px, guest read 16 packets pos 0->24",
+      "frames": [
+        "29-before-at.png",
+        "30-at-cw.png"
+      ],
+      "trace": "wheel: touch wire 0 raw 0\nwheel: emit c000001a pos=0 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41275696861\nwheel: read data c000001a pos=0 t=41275696906\nwheel: irq=0 enable=00000001 status=00000000 t=41275696949\nwheel: touch wire 2 raw 1\nwheel: emit c001001a pos=1 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41275725978\nwheel: read data c001001a pos=1 t=41275725990\nwheel: irq=0 enable=00000001 status=00000000 t=41275725995\nwheel: touch wire 4 raw 3\nwheel: emit c003001a pos=3 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41275756025\nwheel: read data c003001a pos=3 t=41275756037\nwheel: irq=0 enable=00000001 status=00000000 t=41275756046\nwheel: touch wire 6 raw 4\nwheel: emit c004001a pos=4 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41275783524\nwheel: read data c004001a pos=4 t=41275783553\nwheel: irq=0 enable=00000001 status=00000000 t=41275783559"
+    },
+    {
+      "name": "at_ccw",
+      "row": "wheel",
+      "ok": true,
+      "detail": "@xx counter-clockwise burst: selection row 6->1, diff 18094 px, guest read 16 packets pos 24->0",
+      "frames": [
+        "30-at-cw.png",
+        "31-at-ccw.png"
+      ],
+      "trace": "wheel: touch wire 30 raw 24\nwheel: emit c018001a pos=24 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41277651093\nwheel: read data c018001a pos=24 t=41277651104\nwheel: irq=0 enable=00000001 status=00000000 t=41277651110\nwheel: touch wire 28 raw 22\nwheel: emit c016001a pos=22 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41277681064\nwheel: read data c016001a pos=22 t=41277681079\nwheel: irq=0 enable=00000001 status=00000000 t=41277681084\nwheel: touch wire 26 raw 20\nwheel: emit c014001a pos=20 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41277708488\nwheel: read data c014001a pos=20 t=41277708592\nwheel: irq=0 enable=00000001 status=00000000 t=41277708632\nwheel: touch wire 24 raw 19\nwheel: emit c013001a pos=19 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41277738511\nwheel: read data c013001a pos=19 t=41277738524\nwheel: irq=0 enable=00000001 status=00000000 t=41277738532"
+    },
+    {
+      "name": "hold_blocks_wheel",
+      "row": "wheel",
+      "ok": true,
+      "detail": "Hold on (L): wheel step blocked before the guest (frame diff 0 px, runner keys [], emits 0)",
+      "frames": [
+        "32b-hold-on.png",
+        "33-hold-on-e.png"
+      ],
+      "trace": ""
+    },
+    {
+      "name": "hold_switch",
+      "row": "buttons",
+      "ok": true,
+      "detail": "Hold off (U): wheel works again (row 1->2, diff 8058 px, guest read 6 ring packets)",
+      "frames": [
+        "33-hold-on-e.png",
+        "34-hold-off-e.png"
+      ],
+      "trace": "wheel: emit c000001a pos=0 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41281379217\nwheel: key e touch=1 queue=0 move=8 unread=1 next=41281399139 now=41281379139\nwheel: key e touch=1 queue=0 move=8 unread=1 next=41281399139 now=41281379139\nwheel: read data c000001a pos=0 t=41281379366\nwheel: irq=0 enable=00000001 status=00000000 t=41281379440\nwheel: emit c004001a pos=4 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41281399246\nwheel: read data c004001a pos=4 t=41281399264\nwheel: irq=0 enable=00000001 status=00000000 t=41281399278\nwheel: emit c006001a pos=6 touch=1 queue=0\nwheel: irq=1 enable=00000001 status=00000001 t=41281403242"
+    }
+  ],
+  "log": [
+    "building runner: cc in /Users/ryan/Documents/GitHub/vpod-port/firmware/runner",
+    "runner: /tmp/VPOD-49-parity/wheel-buttons-macos/run/runner-host sha256 950679d12542c005a939e3a34b429961d51b48520054b1bd648ad92c7984f055",
+    "first guest frame after 2.5s",
+    "boot UI: colors=341 highlight_row=0"
+  ],
+  "boot_s": 2.53,
+  "runner_sha256": "950679d12542c005a939e3a34b429961d51b48520054b1bd648ad92c7984f055",
+  "wakes": [],
+  "checks_total": 27,
+  "checks_failed": 0
+}

@@ -1,0 +1,8 @@
+{
+  "check": "fps-gate",
+  "host": "ios",
+  "status": "skip",
+  "detail": "no iOS device attached and iOS simulator runs are forbidden on this Mac (Captain Vee 2026-12-31 21:22Z); iOS guest FPS must be measured on an iOS host",
+  "evidence": "tools/parity/.out/evidence/fps-gate-ios/skip.txt",
+  "at": "2027-01-01T13:14:51Z"
+}

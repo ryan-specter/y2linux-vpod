@@ -1252,6 +1252,28 @@ static int click_key(char c) {
            c == 'F' || c == 'P' || c == '\n' || c == '\r' || c == ' ';
 }
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+/* The web front end stages control bytes in a JS queue; the page sends the
+ * same bytes the native app writes into the "keys" file (wheel frames,
+ * hold presses and releases, detents). */
+EM_JS(int, vpod_web_poll_keys, (char *buf, int max), {
+    var q = Module._vpodKeys || (Module._vpodKeys = []);
+    if (!q.length) return 0;
+    var take = Math.min(q.length, max);
+    for (var i = 0; i < take; i++) HEAPU8[buf + i] = q[i] & 0xff;
+    q.splice(0, take);
+    return take;
+});
+/* One beat a second: guest microseconds against wall milliseconds, so the
+ * page can show emulation speed without the worker answering messages while
+ * the guest loop runs. */
+EM_JS(void, vpod_web_beat, (uint64_t guest_us, uint64_t wall_ms), {
+    var post = typeof postMessage === "function" ? postMessage : (globalThis && globalThis.postMessage ? globalThis.postMessage.bind(globalThis) : null);
+    if (post) post({ type: "beat", guest_us: guest_us, wall_ms: wall_ms });
+});
+#endif
+
 static void key_dispatch(char c) {
     if (s5l8702_enabled()) s5l8702_wheel_key(c);
     else wheel_key(c);
@@ -1271,6 +1293,28 @@ static void poll_input(void) {
     if (g_key_log < 0) g_key_log = getenv("KEY_LOG") != NULL;
     char buf[64];
     ssize_t n;
+#ifdef __EMSCRIPTEN__
+    /* Web: the page posts the same control bytes the front end writes into
+     * the keys file (wheel frames, hold presses, detents); the queue is
+     * drained here on every housekeeping tick. */
+    n = vpod_web_poll_keys(buf, sizeof buf);
+    if (n > 0) {
+        g_key_wake = 1;
+        if (g_key_log && !g_key_ns) g_key_ns = host_ns();
+        goto parse_bytes;
+    }
+    /* A beat a second keeps the page's speed meter alive while the guest
+     * loop occupies this worker. */
+    {
+        static uint64_t next_beat_ns;
+        uint64_t now = host_ns();
+        if (now >= next_beat_ns) {
+            next_beat_ns = now + 1000000000ull;
+            vpod_web_beat(cpu_guest_time_us(), now / 1000000ull);
+        }
+    }
+    return;
+#endif
     if (!nonblock) {
         int fl = fcntl(0, F_GETFL, 0);
         if (fl >= 0) fcntl(0, F_SETFL, fl | O_NONBLOCK);
@@ -1292,6 +1336,7 @@ static void poll_input(void) {
             keys_fd = -1;
         }
     }
+parse_bytes: ;
     for (ssize_t i = 0; i < n; i++) {
         char ch = buf[i];
         if (frame_kind) {
@@ -1374,8 +1419,14 @@ static void guest_power_poll(void) {
  * guest's own disk reads) and whether the guest's audio is playing. Both are
  * frameout states, so a new reader gets them again; the track's volume path
  * goes to $RUNNER_TMP/nowplaying (line 1 path, line 2 serial) for the host to
- * resolve metadata from the drive's own iTunesDB, never touching the guest. */
+ * resolve metadata from the drive's own iTunesDB, never touching the guest.
+ * The track is announced when the path changes: the guest re-reads a file's
+ * first cluster while streaming it, which is the same track. Playing is
+ * reported after two seconds of continuous audio, so a UI beep is not
+ * mistaken for playback. */
+static char np_track_path[256];
 static int np_track_serial = -1, np_playing = -1;
+static int np_play_polls;
 static uint64_t np_next_us;
 
 static void nowplaying_poll(void) {
@@ -1387,23 +1438,34 @@ static void nowplaying_poll(void) {
         np_track_serial = serial;
         char path[256];
         path[0] = 0;
-        if (serial > 0 && media_track_path(path, sizeof path) == 0) {
-            FILE *f = fopen(rpath("nowplaying.tmp"), "w");
+        if (serial > 0 && media_track_path(path, sizeof path) == 0 &&
+            strcmp(path, np_track_path) != 0) {
+            snprintf(np_track_path, sizeof np_track_path, "%s", path);
+            char tmp[600], dst[600];
+            snprintf(tmp, sizeof tmp, "%s", rpath("nowplaying.tmp"));
+            snprintf(dst, sizeof dst, "%s", rpath("nowplaying"));
+            FILE *f = fopen(tmp, "w");
             if (f) {
                 fprintf(f, "%s\n%d\n", path, serial);
                 fclose(f);
-                rename(rpath("nowplaying.tmp"), rpath("nowplaying"));
+                if (rename(tmp, dst) != 0) remove(tmp);
             }
             fprintf(stderr, "nowplaying: %s\n", path);
+            if (!g_dev_replay) frameout_state(FRAMEOUT_EVENT_TRACK, (uint32_t)serial);
         }
-        if (!g_dev_replay) frameout_state(FRAMEOUT_EVENT_TRACK, (uint32_t)serial);
     }
     int playing = s5l8702_enabled()
         ? (s5l8702_audio_active() && i2s_guest_playing())
         : (dma_next_deadline_us() != 0 && i2s_guest_playing());
-    if (playing != np_playing) {
-        np_playing = playing;
-        if (!g_dev_replay) frameout_state(FRAMEOUT_EVENT_PLAYSTATE, (uint32_t)playing);
+    if (playing) {
+        if (np_play_polls < 12) np_play_polls++;
+    } else {
+        np_play_polls = 0;
+    }
+    int stable = np_play_polls >= 10;
+    if (stable != np_playing) {
+        np_playing = stable;
+        if (!g_dev_replay) frameout_state(FRAMEOUT_EVENT_PLAYSTATE, (uint32_t)stable);
     }
 }
 

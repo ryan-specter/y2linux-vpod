@@ -1,0 +1,91 @@
+{
+  "schema": "org.vpod.fps-baseline/v1",
+  "updated_at": "2027-01-01T08:02:38Z",
+  "metric": "Present-interval estimate from the runner frameout IPF1 stream: fps=(frames-1)/sum(gaps) over the phase window; p95_ms/max_ms are gaps between consecutive presents. Not sub-frame latency and not the panel refresh rate. menu_idle is 0 presents because RepriseOS parks on a static screen.",
+  "tolerance": {
+    "relative": 0.3,
+    "absolute_fps": 1.0,
+    "note": "Pass when measured_fps >= baseline_fps * (1 - relative) - absolute_fps. The 30% relative + 1.0 fps absolute slack absorbs host contention on the shared 8 GB Mac (load average is recorded with each measurement); a real regression (e.g. 25 fps -> 8 fps) still fails."
+  },
+  "video_floor": {
+    "fps": 25.0,
+    "epsilon_fps": 0.2,
+    "note": "Video decodes and presents at the helper's native 25 fps. Fail when measured_fps < 25.0 - 0.2: 0.2 fps is the interval-mean sampling resolution of a 5 s window on a 25.000 fps stream."
+  },
+  "hosts": {
+    "macos": {
+      "recorded_at": "2027-01-01T08:02:38Z",
+      "command": "tools/parity/checks/fps-gate.sh --host macos --out /tmp/vpod51-gate-out --update-baseline",
+      "tree": "/Users/ryan/Documents/GitHub/vpod-port",
+      "build": {
+        "tree": "/Users/ryan/Documents/GitHub/vpod-port",
+        "build_mode": "built",
+        "git_head": "16f8e1637b9724bc2a268afa2f62778ac78a6326",
+        "runner_dirty": true,
+        "runner_sha256": "4d0475adaf0252f48a367ec7533bc31d3e95a6fc20480036956e15546098797e",
+        "runner_sources_sha256": "f944759b1e2f505409bc83d19935c17a06c75009988d8652d128e630bf744b65",
+        "guest_body_sha256": "1a172158e6f0109c6bcec3f38c3121960438ec23a27e5f33d9d117b19540249b",
+        "fixture_sha256": "0ece864a34c7615e36ebeb5a329adf55139e6061ce69634607cde2170c28b774",
+        "fixture_path": "generated per run (testsrc2 640x360 25 fps 12 s + AAC, ffmpeg libx264)",
+        "firmware_sha256": "9450c5b51f8785d41c1eef041eac3c7a521d0b325d730f591759b49d041086aa",
+        "build_commands": {
+          "runner-host": "cc -O3 -g -std=gnu99 -D_FILE_OFFSET_BITS=64 -DVPOD_HOST_AUDIOTOOLBOX -I. -mmacosx-version-min=13.0 acc.c armemu.c cable.c cpu.c dev_arc.c dev_backlight.c dev_bcm.c dev_dma.c dev_dwc2.c dev_gpio.c dev_i2c.c dev_i2s.c dev_ide.c dev_soc.c dev_usb.c disk_extent.c dock.c dram_backing.c frameout.c hle.c hostprof.c image_patch.c interp.c jit.c jobs.c machine.c main.c media.c privtrap.c pv.c rb_root.c s5l8702.c uartc.c usb_bridge_stub.c usb_bridge_dwc2.c usb_classic.c usb_role.c vcpu.c vdisk.c video.c vpu.c -lpthread -lm -framework AudioToolbox -o /tmp/vpod51-gate/fps-gate-ntau84p1/build/runner-host",
+          "podium-library": "cc -O2 -mmacosx-version-min=13.0 -I/Users/ryan/Documents/GitHub/vpod-port/firmware/poc /Users/ryan/Documents/GitHub/vpod-port/firmware/poc/podium-library.c -lm -o /tmp/vpod51-gate/fps-gate-ntau84p1/build/podium-library",
+          "podium-video": "/usr/bin/swiftc -O -suppress-warnings -swift-version 5 -target arm64-apple-macos13.0 -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework Accelerate /Users/ryan/Documents/GitHub/vpod-port/platform/macos/Sources/VpodMac/VideoDecoder.swift /Users/ryan/Documents/GitHub/vpod-port/platform/macos/Sources/podium-video/main.swift -o /tmp/vpod51-gate/fps-gate-ntau84p1/build/podium-video"
+        }
+      },
+      "environment": {
+        "os": "macOS-27.2-arm64-arm-64bit",
+        "machine": "arm64",
+        "python": "3.9.6",
+        "load_avg_start": [
+          4.34,
+          3.79,
+          3.8
+        ],
+        "load_avg_end": [
+          3.52,
+          3.68,
+          3.76
+        ],
+        "blank_frames": {
+          "menu_session": [],
+          "video_session": [
+            41
+          ]
+        }
+      },
+      "phases": {
+        "menu_idle": {
+          "frames": 0,
+          "fps": 0.0,
+          "p95_ms": null,
+          "max_ms": null,
+          "window_s": 4.0,
+          "note": "static main menu: RepriseOS parks and presents 0 frames; present-interval estimate, not panel refresh"
+        },
+        "wheel_scroll": {
+          "frames": 19,
+          "fps": 23.56,
+          "p95_ms": 42.29,
+          "max_ms": 183.08,
+          "window_s": 0.849,
+          "detents": 20,
+          "detent_gap_ms": 15.0,
+          "input": "Settings list: T + 20x e @15ms + &"
+        },
+        "video_playback": {
+          "frames": 125,
+          "fps": 25.03,
+          "p95_ms": 48.3,
+          "max_ms": 64.16,
+          "window_s": 5.0,
+          "settle_s": 1.0,
+          "native_fps": 25.0,
+          "fixture": "12s 640x360 H.264 25 fps testsrc2 + AAC",
+          "input": "Videos > Movies > first movie > TV-out prompt Off via T+3e+& > Select"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "check": "wheel-buttons",
+  "host": "macos",
+  "status": "pass",
+  "detail": "headless Classic runner + RepriseOS (real guest, folder drive, 2 WAV tracks, boot 2.5s); 27/27 checks pass; guest stayed awake (no display-blank park)",
+  "evidence": "tools/parity/.out/evidence/wheel-buttons-macos/report.txt",
+  "at": "2027-01-01T13:12:32Z",
+  "rows": {
+    "wheel": {
+      "status": "pass",
+      "detail": "9/9 checks pass",
+      "evidence": "tools/parity/.out/evidence/wheel-buttons-macos/report.txt"
+    },
+    "buttons": {
+      "status": "pass",
+      "detail": "18/18 checks pass",
+      "evidence": "tools/parity/.out/evidence/wheel-buttons-macos/report.txt"
+    }
+  }
+}

@@ -1,0 +1,2 @@
+fps-gate: host y1 skipped
+no Innioasis Y1 device attached to this Mac; Y1 guest FPS must be measured on a Y1 device

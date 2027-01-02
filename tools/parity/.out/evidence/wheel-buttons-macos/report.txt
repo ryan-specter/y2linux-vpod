@@ -1,0 +1,210 @@
+wheel-buttons on macos: pass
+at 2027-01-01T13:12:32Z
+detail: headless Classic runner + RepriseOS (real guest, folder drive, 2 WAV tracks, boot 2.5s); 27/27 checks pass; guest stayed awake (no display-blank park)
+
+checks:
+  [ok  ] select_language (buttons): Select opened the menu: diff 6561 px, highlight row 0->0, guest read Select packet; keys[]
+         frames: frames/01-language.png, frames/02-after-select.png
+         trace: wheel: emit 8000011a pos=0 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41234474628
+         trace: wheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41234474635
+         trace: wheel: read data 8000011a pos=0 t=41234474647
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41234474653
+         trace: wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41234474657
+  [ok  ] menu_root (buttons): Menu walked to the main-menu root (step diffs [6561, 0]; root Menu no-op), highlight row 0; guest read Menu packets
+         frames: frames/03-main.png
+         trace: wheel: emit 8000101a pos=0 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41235748848
+         trace: wheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41235748852
+         trace: wheel: read data 8000101a pos=0 t=41235748862
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41235748866
+         trace: wheel: vic23 raw=0 en=1 fiq=0 wfi=0 t=41235748870
+  [ok  ] wheel_e1 (wheel): wheel 'e' moved selection row 0->2, frame diff 17508 px, guest read 6 ring packets pos 0->12
+         frames: frames/03-main.png, frames/05-wheel-e1.png
+         trace: wheel: emit c000001a pos=0 touch=1 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41240145738
+         trace: wheel: vic23 raw=1 en=1 fiq=0 wfi=0 t=41240145744
+         trace: wheel: key e touch=1 queue=0 move=8 unread=1 next=41240165694 now=41240145694
+         trace: wheel: key e touch=1 queue=0 move=8 unread=1 next=41240165694 now=41240145694
+         trace: wheel: read data c000001a pos=0 t=41240145762
+  [ok  ] wheel_e2 (wheel): second wheel 'e' moved selection row 2->3, frame diff 19026 px, guest read 6 ring packets
+         frames: frames/06-wheel-e2.png
+         trace: wheel: emit c00c001a pos=12 touch=1 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41241732176
+         trace: wheel: key e touch=1 queue=0 move=8 unread=1 next=41241752158 now=41241732158
+         trace: wheel: key e touch=1 queue=0 move=8 unread=1 next=41241752158 now=41241732158
+         trace: wheel: read data c00c001a pos=12 t=41241732196
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41241732201
+  [ok  ] wheel_q1 (wheel): wheel 'q' moved selection row 3->2, frame diff 19026 px, guest read 6 ring packets pos 24->12
+         frames: frames/07-wheel-q1.png
+         trace: wheel: emit c018001a pos=24 touch=1 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41243268864
+         trace: wheel: key q touch=1 queue=0 move=-8 unread=1 next=41243288842 now=41243268842
+         trace: wheel: key q touch=1 queue=0 move=-8 unread=1 next=41243288842 now=41243268842
+         trace: wheel: read data c018001a pos=24 t=41243268883
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41243268889
+  [ok  ] select_music (buttons): Select opened Music: diff 16117 px, highlight row 0, guest read Select packet; keys[]
+         frames: frames/08-row0.png, frames/09-music.png
+         trace: wheel: emit 8054011a pos=84 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41245893802
+         trace: wheel: read data 8054011a pos=84 t=41245893881
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41245893907
+         trace: key: present 44 ms after the key
+         trace: wheel: emit 8054001a pos=84 touch=0 queue=0
+  [ok  ] select_songs (buttons): wheeled to Songs row 7 in 6 detents and Select opened the Songs list: diff 53703 px, guest read Select packet
+         frames: frames/10-songs-row.png, frames/11-songs-list.png
+         trace: wheel: emit 803c011a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41254753768
+         trace: wheel: read data 803c011a pos=60 t=41254753869
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41254753878
+         trace: audio: guest now playing (first non-silent samples)
+         trace: wheel: emit 803c001a pos=60 touch=0 queue=0
+  [ok  ] select_play (buttons): Select on the first song opened Now Playing (diff 42299 px) and playback advances (progress diff 891 px over 1.2 s), guest read Select packet
+         frames: frames/11-songs-list.png, frames/12-nowplaying.png, frames/12b-nowplaying.png
+         trace: wheel: emit 803c011a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41256062223
+         trace: wheel: read data 803c011a pos=60 t=41256062330
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41256062336
+         trace: audio: guest now playing (first non-silent samples)
+         trace: wheel: emit 803c001a pos=60 touch=0 queue=0
+  [ok  ] play_pause (buttons): Play/Pause paused playback: top-bar icon diff 137 px, progress frozen (diff 0 px over 1.2 s), guest read Play press+release packets; keys[]
+         frames: frames/12b-nowplaying.png, frames/13-paused.png, frames/13b-paused.png
+         trace: wheel: emit 803c081a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41259452409
+         trace: wheel: read data 803c081a pos=60 t=41259452421
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41259452426
+         trace: wheel: emit 803c001a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41259616538
+  [ok  ] play_resume (buttons): Play/Pause resumed playback: top-bar icon diff 137 px, progress advances (diff 1179 px over 1.2 s), guest read Play packet
+         frames: frames/14-playing.png, frames/14b-playing.png
+         trace: wheel: emit 803c081a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41261382166
+         trace: wheel: read data 803c081a pos=60 t=41261382184
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41261382192
+         trace: audio: guest now playing (first non-silent samples)
+         trace: wheel: emit 803c001a pos=60 touch=0 queue=0
+  [ok  ] next_track (buttons): Next switched track: title region diff 624 px (full 1245 px), guest read Next press packet; keys[]
+         frames: frames/14b-playing.png, frames/15-next.png
+         trace: wheel: emit 803c021a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41263307868
+         trace: wheel: read data 803c021a pos=60 t=41263307893
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41263307899
+         trace: wheel: emit 803c001a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41263476222
+  [ok  ] prev_track (buttons): Prev switched back to the previous track: title region diff 624 px (full 3658 px), guest read Prev press packet; keys[]
+         frames: frames/15-next.png, frames/16-prev.png
+         trace: wheel: emit 803c041a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41264069289
+         trace: wheel: read data 803c041a pos=60 t=41264069299
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41264069306
+         trace: key: present 141 ms after the key
+         trace: wheel: emit 803c001a pos=60 touch=0 queue=0
+  [ok  ] volume_up (buttons): V raised volume: volume bar appeared (bottom diff 5169 px, bar fill 0->4155 px)
+         frames: frames/17-before-vol.png, frames/18-vol-up.png
+         trace: key: present 55 ms after the key
+  [ok  ] volume_down (buttons): N lowered volume: volume bar shrank (bottom diff 417 px, bar fill 4155->3955 px)
+         frames: frames/18-vol-up.png, frames/19-vol-down.png
+         trace: key: present 51 ms after the key
+  [ok  ] menu_back_songs (buttons): Menu left Now Playing for the Songs list: diff 42080 px, guest read Menu press packet; keys[]
+         frames: frames/19-vol-down.png, frames/20-songs-list.png
+         trace: wheel: emit 803c101a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41266130390
+         trace: wheel: read data 803c101a pos=60 t=41266130413
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41266130421
+         trace: wheel: emit 803c001a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41266298141
+  [ok  ] menu_back_music (buttons): Menu returned to the Music menu with Songs row selected: diff 53810 px, highlight row 7, guest read Menu packet
+         frames: frames/20-songs-list.png, frames/21-music.png
+         trace: wheel: emit 803c101a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41267186464
+         trace: wheel: read data 803c101a pos=60 t=41267186475
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41267186480
+         trace: wheel: emit 803c001a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41267348114
+  [ok  ] menu_back_main (buttons): Menu returned to the main menu: diff 13154 px, highlight row 0, guest read Menu packet
+         frames: frames/21-music.png, frames/22-main.png
+         trace: wheel: emit 803c101a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41268356612
+         trace: wheel: read data 803c101a pos=60 t=41268356627
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41268356631
+         trace: wheel: emit 803c001a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41268520381
+  [ok  ] chord_menu_held_wheel (buttons): Menu held while the wheel turns: selection row 0->1, frame diff 7952 px, guest read 6 ring packets with Menu bit set
+         frames: frames/23-before-chord.png, frames/23c-menu-held-e.png
+         trace: wheel: emit c03c101a pos=60 touch=1 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41269741245
+         trace: wheel: key e touch=1 queue=0 move=8 unread=1 next=41269761226 now=41269741226
+         trace: wheel: key e touch=1 queue=0 move=8 unread=1 next=41269761226 now=41269741226
+         trace: wheel: read data c03c101a pos=60 t=41269741266
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41269741271
+  [ok  ] chord_menu_play (buttons): Menu held + Play pressed: guest read a packet with both bits (mask 0x18, packet 0x8048181a)
+         frames: frames/23d-chord-held.png
+         trace: wheel: emit 8048181a pos=72 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41270344136
+         trace: key: present 0 ms after the key
+         trace: wheel: read data 8048181a pos=72 t=41270344289
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41270344294
+  [ok  ] chord_play_effect (buttons): Play in the chord registered: status-bar play/pause icon diff 137 px (after the next UI repaint), audio stop logged=True
+         frames: frames/23-before-chord.png, frames/24-chord-released.png, frames/25-before-touch.png
+         trace: wheel: emit 803c101a pos=60 touch=0 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41269442829
+         trace: wheel: read data 803c101a pos=60 t=41269442845
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41269442851
+         trace: wheel: emit c03c101a pos=60 touch=1 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41269741245
+  [ok  ] touch_down (wheel): T touch-down reached the guest: read 1 touch packet(s) (0xc03c001a)
+         frames: frames/26-touch-down.png
+         trace: wheel: emit c03c001a pos=60 touch=1 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41274066435
+         trace: wheel: emit 803c001a pos=60 touch=0 queue=0
+         trace: wheel: read data c03c001a pos=60 t=41274066451
+         trace: wheel: read data 803c001a pos=60 t=41274066460
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41274066464
+  [ok  ] touch_scroll (wheel): touch T + wheel step (Te) scrolled on the same touch: row 0->1, diff 15080 px, guest read 6 touch packets pos 60->72
+         frames: frames/26-touch-down.png, frames/27-touch-e.png
+         trace: wheel: emit c03c001a pos=60 touch=1 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41274460429
+         trace: wheel: key e touch=1 queue=1 move=0 unread=1 next=41274490414 now=41274460435
+         trace: wheel: key e touch=1 queue=1 move=0 unread=1 next=41274490414 now=41274460435
+         trace: wheel: read data c03c001a pos=60 t=41274460452
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41274460457
+  [ok  ] touch_lift (wheel): T then & touch lift reached the guest: lift emitted, guest read touch packet then touch-clear packet (0xc048001a, 0x8048001a)
+         frames: frames/28-touch-lift.png
+         trace: wheel: emit c048001a pos=72 touch=1 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41275094760
+         trace: wheel: touch lift
+         trace: wheel: emit 8048001a pos=72 touch=0 queue=0
+         trace: wheel: read data c048001a pos=72 t=41275094778
+         trace: wheel: read data 8048001a pos=72 t=41275094784
+  [ok  ] at_cw (wheel): @xx clockwise burst (16 packets +2 wire / ~20 ms): selection row 1->6, diff 18094 px, guest read 16 packets pos 0->24
+         frames: frames/29-before-at.png, frames/30-at-cw.png
+         trace: wheel: touch wire 0 raw 0
+         trace: wheel: emit c000001a pos=0 touch=1 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41275696861
+         trace: wheel: read data c000001a pos=0 t=41275696906
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41275696949
+         trace: wheel: touch wire 2 raw 1
+  [ok  ] at_ccw (wheel): @xx counter-clockwise burst: selection row 6->1, diff 18094 px, guest read 16 packets pos 24->0
+         frames: frames/30-at-cw.png, frames/31-at-ccw.png
+         trace: wheel: touch wire 30 raw 24
+         trace: wheel: emit c018001a pos=24 touch=1 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41277651093
+         trace: wheel: read data c018001a pos=24 t=41277651104
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41277651110
+         trace: wheel: touch wire 28 raw 22
+  [ok  ] hold_blocks_wheel (wheel): Hold on (L): wheel step blocked before the guest (frame diff 0 px, runner keys [], emits 0)
+         frames: frames/32b-hold-on.png, frames/33-hold-on-e.png
+  [ok  ] hold_switch (buttons): Hold off (U): wheel works again (row 1->2, diff 8058 px, guest read 6 ring packets)
+         frames: frames/33-hold-on-e.png, frames/34-hold-off-e.png
+         trace: wheel: emit c000001a pos=0 touch=1 queue=0
+         trace: wheel: irq=1 enable=00000001 status=00000001 t=41281379217
+         trace: wheel: key e touch=1 queue=0 move=8 unread=1 next=41281399139 now=41281379139
+         trace: wheel: key e touch=1 queue=0 move=8 unread=1 next=41281399139 now=41281379139
+         trace: wheel: read data c000001a pos=0 t=41281379366
+         trace: wheel: irq=0 enable=00000001 status=00000000 t=41281379440
+
+log:
+  building runner: cc in /Users/ryan/Documents/GitHub/vpod-port/firmware/runner
+  runner: /tmp/VPOD-49-parity/wheel-buttons-macos/run/runner-host sha256 950679d12542c005a939e3a34b429961d51b48520054b1bd648ad92c7984f055
+  first guest frame after 2.5s
+  boot UI: colors=341 highlight_row=0

@@ -1,0 +1,20 @@
+{
+  "check": "wheel-buttons",
+  "host": "android",
+  "status": "pass",
+  "detail": "VpodWheelInputTest PASS (javac host test): display-only capacitive wheel model — placement indicator, liftoff/reposition window, relative landing, velocity decay, phase wrap, force rest; buttons: no Android host button test runnable on this Mac (VpodWheelInputTest covers the wheel indicator model only; APK/device input not run)",
+  "evidence": "tools/parity/.out/logs/wheel-buttons-android.log",
+  "at": "2027-01-01T13:13:28Z",
+  "rows": {
+    "wheel": {
+      "status": "pass",
+      "detail": "VpodWheelInputTest PASS (javac host test): display-only capacitive wheel model — placement indicator, liftoff/reposition window, relative landing, velocity decay, phase wrap, force rest",
+      "evidence": "tools/parity/.out/logs/wheel-buttons-android.log"
+    },
+    "buttons": {
+      "status": "skip",
+      "detail": "no Android host button test runnable on this Mac (VpodWheelInputTest covers the wheel indicator model only; APK/device input not run)",
+      "evidence": "tools/parity/.out/logs/wheel-buttons-android.log"
+    }
+  }
+}

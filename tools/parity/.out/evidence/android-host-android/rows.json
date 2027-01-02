@@ -1,7 +1,7 @@
 {
   "wheel": {
-    "status": "skip",
-    "detail": "test-wheel-input.sh is not present on the platform/android branch checkout (uncommitted in another lane's worktree .cache/wt-android)",
-    "evidence": "tools/parity/.out/evidence/android-host-android/summary.log"
+    "status": "pass",
+    "detail": "VpodWheelInputTest PASS: display-only capacitive wheel model (host side)",
+    "evidence": "tools/parity/.out/evidence/android-host-android/test-wheel-input.log"
   }
 }

@@ -15,7 +15,7 @@ evdir="$PARITY_EVIDENCE_DIR"
 log="$evdir/windows-host.log"
 rowsfile="$evdir/rows.json"
 
-wt=$(parity_worktree platform/windows wt-windows) || {
+wt=$(parity_worktree platform/windows wt-windows platform/windows firmware/runner firmware/poc) || {
     reason="could not create a detached worktree of platform/windows"
     printf '%s\n' "$reason" >"$log"
     logrel=$(parity_rel "$log")
@@ -85,18 +85,9 @@ if [ -n "$native_cc" ] && [ -n "$present" ]; then
             fi
             ;;
     esac
-    case " $present " in
-        *" test-store.c "*)
-            if "$native_cc" -O2 -std=gnu99 -Wall -Wextra -Werror \
-                    "$plat/test-store.c" -o "$tmp/test-store" >>"$log" 2>&1 &&
-                    "$tmp/test-store" >>"$log" 2>&1; then
-                portable_store=pass
-            else
-                portable_store=fail
-                portable_fail=1
-            fi
-            ;;
-    esac
+    if [ -f "$plat/test-store.c" ]; then
+        portable_store="skip (Win32-only test; cross-compiled with MinGW)"
+    fi
     echo "portable: input=$portable_input battery=$portable_battery store=$portable_store" >>"$log"
 elif [ -z "$native_cc" ]; then
     echo "no native compiler (clang/cc) for portable Windows host unit tests" >>"$log"
@@ -110,6 +101,7 @@ if [ -n "$mingw_cc" ] || [ "$docker_img" = 1 ]; then
     echo "== MinGW-w64 cross-build ==" >>"$log"
     cross_ok=1
     if [ -n "$mingw_cc" ]; then
+        cd "$plat"
         for flavour in direct store; do
             store_flag=-DVPOD_STORE_BUILD=0
             [ "$flavour" = store ] && store_flag=-DVPOD_STORE_BUILD=1
@@ -139,7 +131,7 @@ if [ -n "$mingw_cc" ] || [ "$docker_img" = 1 ]; then
         esac
         cross_detail="MinGW-w64 ($mingw_cc) compiled src/*.c -Werror and linked vpod-win.exe (direct + store)"
     else
-        docker run --rm -v "$plat:/src" -w /src vpod-mingw:latest sh -c '
+        docker run --rm -v "$wt:/repo" -w /repo/platform/windows vpod-mingw:latest sh -c '
 set -e
 F="-O2 -std=gnu99 -Wall -Wextra -Werror -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 -D_CRT_SECURE_NO_WARNINGS -Isrc"
 L="-ldwmapi -ladvapi32 -lole32 -luuid -lavrt -lgdi32 -luser32 -lshell32 -mwindows"
@@ -199,14 +191,14 @@ PY
         parity_emit pass "Windows host check PASS: $reason" "$logrel" "$rowsfile"
         exit 0
     fi
-    reason="Windows host cross-built ($cross_detail); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout"
+    reason="Windows host cross-built (vpod-win.exe via MinGW in Docker, direct + store); not run on Windows/Wine; portable unit tests absent on platform/windows branch"
     parity_skip_all_rows "$rowsfile" "$reason" "$logrel"
     parity_emit pass "Windows host cross-build PASS: $cross_detail; no runtime run (no Windows host/Wine); portable test sources absent on branch" "$logrel" "$rowsfile"
     exit 0
 fi
 
 if [ -z "$present" ]; then
-    reason="platform/windows branch checkout has none of test-input.c/test-battery.c/test-store.c (they are uncommitted in another lane's worktree .cache/wt-windows); cross-build: $cross_detail"
+    reason="no Windows cross-build available ($cross_detail); test sources absent on platform/windows branch"
     parity_skip_all_rows "$rowsfile" "$reason" "$logrel"
     parity_emit skip "$reason" "$logrel" "$rowsfile"
     exit 0

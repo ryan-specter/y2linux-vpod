@@ -1,0 +1,8 @@
+{
+  "check": "hw-wheel-buttons",
+  "host": "linux",
+  "status": "skip",
+  "detail": "linux has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+  "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-linux/check.log",
+  "at": "2027-01-01T13:12:35Z"
+}

@@ -68,18 +68,28 @@ DRIVE_SCRIPTS = {
     # PAC-MAN: NEW USER name entry (three letters, back to the check mark,
     # confirm), PLAY GAME > START GAME, then move in the maze.
     "pacman": [
-        ("\n", 0.75), ("\n", 0.75), ("\n", 0.75),
-        ("q", 0.4), ("q", 0.4), ("q", 0.4), ("q", 0.4), ("q", 0.4), ("q", 0.4),
-        ("\n", 1.0), ("\n", 0.9), ("\n", 1.4),
-        ("e", 0.5), ("e", 0.5), ("e", 0.5), ("\n", 0.6),
-        ("q", 0.5), ("q", 0.5), ("\n", 0.6),
-        ("F", 0.5), ("B", 0.5), ("\n", 0.6),
+        ("\n", 0.5), ("\n", 0.5), ("\n", 0.5),
+        ("q", 0.3), ("q", 0.3), ("q", 0.3), ("q", 0.3), ("q", 0.3), ("q", 0.3),
+        ("\n", 0.7), ("\n", 0.7), ("\n", 1.0),
+        ("e", 0.45), ("e", 0.45), ("e", 0.45), ("\n", 0.45),
+        ("q", 0.45), ("q", 0.45), ("\n", 0.45),
+        ("F", 0.45), ("B", 0.45), ("\n", 0.45),
+        ("e", 0.45), ("e", 0.45), ("q", 0.45), ("\n", 0.45),
     ],
     # 2048: NEW GAME, then slide tiles with wheel and buttons.
     "2048": [
         ("\n", 1.0), ("e", 0.4), ("e", 0.4), ("q", 0.4), ("q", 0.4),
         ("\n", 0.5), ("F", 0.4), ("B", 0.4), ("P", 0.4), ("\n", 0.5),
         ("e", 0.4), ("q", 0.4), ("e", 0.4), ("\n", 0.5),
+    ],
+    # Bejeweled: START CLASSIC GAME, three initials, back to the check mark,
+    # confirm, then swap gems on the board.
+    "bejeweled": [
+        ("\n", 0.9), ("\n", 0.45), ("\n", 0.45), ("\n", 0.45),
+        ("q", 0.28), ("q", 0.28), ("q", 0.28), ("q", 0.28), ("q", 0.28), ("q", 0.28),
+        ("\n", 0.9),
+        ("e", 0.5), ("e", 0.5), ("e", 0.5), ("\n", 0.5),
+        ("q", 0.5), ("q", 0.5), ("\n", 0.5), ("F", 0.5), ("B", 0.5), ("\n", 0.5),
     ],
     # Vortex: press the center button, enter initials, start.
     "vortex": [
@@ -97,6 +107,8 @@ def script_for(title_id: str, title_name: str, explicit: str) -> str:
         return "pacman"
     if title_id == "2048" or "2048" in low:
         return "2048"
+    if "bejeweled" in low:
+        return "bejeweled"
     if "vortex" in low:
         return "vortex"
     return "standard"
@@ -633,6 +645,17 @@ def probe(args) -> dict:
         fr = r.store.window(t0, t1)
         stats = frame_stats(fr)
         stats["seconds"] = round(t1 - t0, 2)
+        buckets = []
+        bt = t0
+        while bt < t1 - 0.05:
+            b1 = min(bt + 2.0, t1)
+            bfr = r.store.window(bt, b1)
+            bs = frame_stats(bfr)
+            bs["at"] = round(bt - t0, 1)
+            bs["seconds"] = round(b1 - bt, 2)
+            buckets.append({k: bs[k] for k in ("at", "seconds", "frames", "distinct", "fps", "colors_max")})
+            bt = b1
+        stats["buckets"] = buckets
         result["gameplay"] = stats
         result["responsive_inputs"] = f"{responsive}/{sent}"
         abytes = a1[0] - a0[0]

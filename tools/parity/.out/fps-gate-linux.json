@@ -1,0 +1,8 @@
+{
+  "check": "fps-gate",
+  "host": "linux",
+  "status": "skip",
+  "detail": "no Linux host attached to this macOS machine; the Linux target needs a Linux build/run (platform/linux) to measure guest FPS (cross-host numbers come from VPOD-28's rig when its report lands)",
+  "evidence": "tools/parity/.out/evidence/fps-gate-linux/skip.txt",
+  "at": "2027-01-01T13:12:35Z"
+}

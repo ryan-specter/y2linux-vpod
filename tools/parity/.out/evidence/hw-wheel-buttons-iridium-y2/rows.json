@@ -1,0 +1,10 @@
+{
+  "wheel": {
+    "status": "fail",
+    "detail": "host-side adapter mapping test failed; see log"
+  },
+  "buttons": {
+    "status": "fail",
+    "detail": "host-side adapter mapping test failed; see log"
+  }
+}

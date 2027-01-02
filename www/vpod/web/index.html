@@ -1,50 +1,154 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>vPod on the web: the iPod Classic emulator in a browser tab</title>
-<meta name="description" content="vPod, the iPod Classic emulator, in a browser tab: the same iPod firmware and the same wheel, with no install. How the browser build will work and where it stands.">
-<link rel="canonical" href="https://ryan-specter.github.io/y2linux-vpod/vpod/web/">
-<meta property="og:type" content="website">
-<meta property="og:site_name" content="Iridium and vPod">
-<meta property="og:title" content="vPod on the web: the iPod Classic emulator in a browser tab">
-<meta property="og:description" content="vPod, the iPod Classic emulator, in a browser tab: the same iPod firmware and the same wheel, with no install. How the browser build will work and where it stands.">
-<meta property="og:url" content="https://ryan-specter.github.io/y2linux-vpod/vpod/web/">
-<meta property="og:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
-<meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="vPod on the web: the iPod Classic emulator in a browser tab">
-<meta name="twitter:description" content="vPod, the iPod Classic emulator, in a browser tab: the same iPod firmware and the same wheel, with no install. How the browser build will work and where it stands.">
-<meta name="twitter:image" content="https://ryan-specter.github.io/y2linux-vpod/assets/iridium-dark-home.png">
-<meta name="theme-color" content="#2cc3f2">
-<link rel="preload" href="../../assets/fonts/source-sans-3-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="../../shared/poster.css">
-<script src="../../shared/route.js"></script>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>vPod Web — the iPod Classic, in a browser tab</title>
+<meta name="description" content="vPod runs iPod Classic firmware and click-wheel games in your browser: vPod Play boots a game straight away; vPod is the full iPod. Everything is bundled — nothing to install." />
+<meta name="theme-color" content="#b9e628" />
+<link rel="stylesheet" href="styles.css" />
 </head>
-<body data-poster="cyan">
-<!-- bar --><a class="skip" href="#main">Skip to the story</a>
-<header class="bar"><a class="name" href="../../">Iridium &amp; vPod</a>
-<nav aria-label="Pages"><details><summary>Menu</summary><ul><li><a href="../../iridium/">Iridium</a></li><li><a href="../../vpod/">vPod</a></li><li><a href="../../guide/repriseos/">Getting started</a></li><li><a href="../../everyday/">Everyday tasks</a></li><li><a href="../../sync/">Your music</a></li><li><a href="../../developers/">For developers</a></li></ul></details></nav></header><!-- /bar -->
-<main id="main">
-<section class="poster lead"><div class="in"><div class="left"><h1>An iPod in a browser&nbsp;tab.</h1><p class="big">The same iPod Classic emulator, running in the browser as WebAssembly. Nothing to install: the page opens, and the wheel is there.</p><p class="get-row"><a class="go get" href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0" data-get data-macos="https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/vPod-macOS-universal-0.10.0.dmg" data-windows="https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/vPod-windows-x64-0.10.0-test.1.zip" data-linux="https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/vPod-linux-x64-0.10.0-test.1.tar.gz" data-android="https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/vPod-Android-0.10.0.apk">Get it</a> <a class="go alt" href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">Download Preview</a> <span class="go soon">Use On Web (soon)</span></p><p class="get-files"><strong>Download by platform:</strong> <a href="https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/vPod-macOS-universal-0.10.0.dmg"><strong>macOS</strong> vPod-macOS-universal-0.10.0.dmg</a> · <a href="https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/vPod-windows-x64-0.10.0-test.1.zip"><strong>Windows</strong> vPod-windows-x64-0.10.0-test.1.zip</a> · <a href="https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/vPod-linux-x64-0.10.0-test.1.tar.gz"><strong>Linux</strong> vPod-linux-x64-0.10.0-test.1.tar.gz</a> · <a href="https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/vPod-Android-0.10.0.apk"><strong>Android</strong> vPod-Android-0.10.0.apk</a> · <a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">All preview releases</a></p></div><div class="right"><figure class="frame"><img src="../../assets/wheel/main-0.webp" width="480" height="360" loading="lazy" alt="The RepriseOS main menu as the guest draws it" decoding="async"></figure></div></div></section><article class="read">
-<p class="small"><strong>Being built.</strong> The browser build is in development, and there is no public page for it yet. This page says how it will work. When it opens, <strong>Use On Web</strong> on the <a href="../">vPod page</a> will bring you here.</p>
-<h2>What it is</h2>
-<p>vPod runs in the browser as WebAssembly: the same iPod Classic emulator that runs on the Y2, a Mac or a phone. There is nothing to install. The emulator and the firmware load in the tab, and the click wheel is on the page.</p>
-<h2>Your drive</h2>
-<p>Your songs and your iPod’s library live in a folder on your computer. The browser’s File System Access API lets you hand vPod a local folder as its drive, and vPod streams the pieces it needs as it runs.</p>
-<h2>vPod and vPod Play</h2>
-<p>A switcher chooses what loads. <strong>vPod</strong>, the whole iPod Classic emulator, is the default landing; <strong>vPod Play</strong> loads the click-wheel games on their own. The app also carries donation buttons if you want to support the project.</p>
-<h2>Games, without a download</h2>
-<p>vPod Play reads its games from this project’s repository: the <a href="../../games/clickwheel/">Click Wheel Games Preservation Project archive</a> lists every click-wheel package with its icon, launching artwork, developer and version, and the page fetches a game straight from there when you pick it. There is nothing to install first.</p>
-</article><a class="onward" data-poster="night" href="../"><span>That is every place it runs.</span><strong>Back to vPod</strong></a>
+<body>
+
+<header class="bar">
+  <div class="wordmark">vPod<span class="tag">web</span></div>
+  <nav class="xp-switch" aria-label="Experience">
+    <button data-xp="play" aria-pressed="true">vPod Play</button>
+    <button data-xp="vpod" aria-pressed="false">vPod</button>
+  </nav>
+  <div class="bar-right">
+    <span class="lamp-status"><i class="lamp" id="lamp"></i><span id="statusText">off</span></span>
+    <nav class="donate-mini" aria-label="Support the projects">
+      <a href="https://ko-fi.com/teamslide" target="_blank" rel="noopener noreferrer">Ko-fi</a>
+      <a href="https://buymeacoffee.com/ryanspecter" target="_blank" rel="noopener noreferrer">☕ BMAC</a>
+      <a href="https://www.patreon.com/ryanspecter" target="_blank" rel="noopener noreferrer">Patreon</a>
+      <a href="https://paypal.me/RyanSpecter282" target="_blank" rel="noopener noreferrer">PayPal</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="stage">
+    <div class="device" id="device">
+      <div class="device-head">
+        <span class="game-title" id="gameTitle"></span>
+        <button id="leaveGame" class="ghost small" hidden>Change game</button>
+      </div>
+      <div class="screen-frame">
+        <canvas id="screen" width="320" height="240" aria-label="iPod screen"></canvas>
+        <div class="screen-off" id="screenOff"><span>press play…</span></div>
+      </div>
+      <div class="wheel" id="wheel" role="group"
+           aria-label="Click wheel: drag around the ring, press the labels or the centre">
+        <span class="label top">MENU</span>
+        <span class="label right">⏭</span>
+        <span class="label bottom">⏯</span>
+        <span class="label left">◀︎◀︎</span>
+        <span class="centre" id="select" role="button" aria-label="Select"></span>
+      </div>
+      <div class="hold-row">
+        <label class="hold" title="Hold switch — locks the wheel and buttons">
+          <input type="checkbox" id="hold" />
+          <span>HOLD</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="device-side">
+      <!-- vPod Play: the shelf is the whole screen -->
+      <section class="pane" id="pane-play">
+        <header class="pane-head">
+          <h2>Game shelf</h2>
+          <p>Pick a game — it downloads with the progress bar below, unpacks in the
+             page and boots straight into it. No iPod menus, no install step.</p>
+        </header>
+        <div id="shelf" class="shelf" aria-live="polite"></div>
+      </section>
+
+      <!-- vPod: firmware + drive -->
+      <section class="pane" id="pane-vpod" hidden>
+        <header class="pane-head">
+          <h2>Bring up the iPod</h2>
+          <p>Pick the firmware and the drive. Everything else is streamed in with
+             progress — nothing to install, nothing to import unless you want to.</p>
+        </header>
+        <div class="card controls">
+          <label class="row">
+            <span>Firmware</span>
+            <select id="firmware" aria-label="Firmware">
+              <option value="reprise" selected>RepriseOS 0.5.5 (classic)</option>
+              <option value="osos">iPod classic 2.0.5 (Apple stock)</option>
+              <option value="rockbox">Rockbox 4.0 (ipod6g)</option>
+              <option value="podbox">PodBox (fork)</option>
+              <option value="rockpod">RockPod (fork)</option>
+            </select>
+          </label>
+          <div class="row">
+            <span>Drive</span>
+            <span class="drive-actions">
+              <button id="demoStore" class="ghost">Use the demo store</button>
+              <button id="pickDrive" class="ghost">Assign a folder…</button>
+            </span>
+          </div>
+          <label class="row more"><span>Drop files to import</span></label>
+          <input type="file" id="dropZone" multiple
+                 title="Drop songs, videos or game zips — they import into the store" />
+          <details class="row more">
+            <summary>More ways to bring a disk</summary>
+            <label class="row"><span>Disk image</span><input type="file" id="diskImage" accept=".img,.bin,.iso,application/octet-stream" /></label>
+            <label class="row"><span>Firmware partition</span><input type="file" id="fwPartition" accept=".bin,application/octet-stream" /></label>
+            <label class="row"><span>Firmware body</span><input type="file" id="firmwareFile" accept=".bin,.ipod,application/octet-stream" /></label>
+          </details>
+          <p class="note" id="driveNote">The demo store streams into the browser's own storage
+             (OPFS) with progress; an assigned folder streams from disk with no copy at all.</p>
+          <button id="bootBtn" class="primary">Power on</button>
+          <p class="note">vPod boots the whole iPod: music, videos, photos, games, settings.
+             For games only, use vPod Play — it is the other tab.</p>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <section class="meter-bars" aria-label="Download and boot progress" id="bars"></section>
+
+  <aside class="console-pane">
+    <section class="card console" aria-label="Live meters">
+      <h2>Meters</h2>
+      <dl class="meters">
+        <div><dt>frames/s</dt><dd id="meterFps">—</dd></div>
+        <div><dt>present ms, med / 95p</dt><dd id="meterPresent">—</dd></div>
+        <div><dt>guest speed</dt><dd id="meterSpeed">—</dd></div>
+        <div><dt>audio queued</dt><dd id="meterAudio">—</dd></div>
+        <div><dt>clicker</dt><dd id="meterClicker">—</dd></div>
+        <div><dt>volume</dt><dd id="meterVolume">—</dd></div>
+        <div><dt>transport</dt><dd id="meterTransport">—</dd></div>
+        <div><dt>now playing</dt><dd id="nowPlaying">—</dd></div>
+      </dl>
+    </section>
+    <section class="card logcard" aria-label="Runner log">
+      <h2>Runner log</h2>
+      <div class="log" id="log" role="log" aria-live="polite"></div>
+    </section>
+  </aside>
 </main>
-<!-- end --><footer class="end"><div>
-<div class="cols"><div><h2>Firmwares and players</h2><ul><li><a href="../../repriseos/">RepriseOS</a></li><li><a href="../../rockbox/">Rockbox</a></li><li><a href="../../ipod-classic/">iPod classic</a></li><li><a href="../../lxde/">Iridium Full desktop</a></li><li><a href="../../repriseos/extensions/">All extensions</a></li><li><a href="../../classy/">Classy compared</a></li><li><a href="../../cost/">Restomod cost</a></li></ul></div><div><h2>Guides</h2><ul><li><a href="../../guide/repriseos/">Getting started</a></li><li><a href="../../guide/">All first steps</a></li><li><a href="../../guide/rockbox/">Rockbox first steps</a></li><li><a href="../../games/">Games</a></li><li><a href="../../games/clickwheel/">Click-wheel game archive</a></li><li><a href="../../everyday/">Everyday tasks</a></li><li><a href="../../controls/">Every button</a></li><li><a href="../../finding-your-way/">Every menu</a></li><li><a href="../../sync/">Your music</a></li><li><a href="../../troubleshooting/">Troubleshooting</a></li><li><a href="../../troubleshooting/usb/">Slow USB transfers</a></li></ul></div><div><h2>vPod on your device</h2><ul><li><a href="../../vpod/y2/">vPod on the Y2</a></li><li><a href="../../vpod/mac/">vPod on a Mac</a></li><li><a href="../../vpod/android/">vPod on Android</a></li><li><a href="../../vpod/windows/">vPod on Windows</a></li><li><a href="../../vpod/linux/">vPod on Linux</a></li><li><a href="../../vpod/ios/">vPod on iPhone and iPad</a></li><li><a href="../../vpod/web/">vPod on the web</a></li><li><a href="../../vpod/y2linux/">vPod on Y2Linux</a></li></ul></div><div><h2>The project</h2><ul><li><a href="../../iridium/">Iridium</a></li><li><a href="../../vpod/">vPod</a></li><li><a href="../../days/">A week with it</a></li><li><a href="../../examples/">Everyday examples</a></li><li><a href="../../how-it-was-built/">How it was made</a></li><li><a href="../../progress/">What works so far</a></li><li><a href="../../get/">How to get it</a></li><li><a href="../../developers/">For developers</a></li><li><a href="../../credits/">People</a></li></ul></div><ul class="links"><li><a href="https://github.com/ryan-specter/y2linux-vpod">The code on GitHub</a></li></ul></div>
-<div class="end-get"><h2>Get vPod for your computer</h2><p class="get-row"><a class="go" href="https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/vPod-macOS-universal-0.10.0.dmg">macOS <small>vPod-macOS-universal-0.10.0.dmg</small></a><a class="go" href="https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/vPod-windows-x64-0.10.0-test.1.zip">Windows <small>vPod-windows-x64-0.10.0-test.1.zip</small></a><a class="go" href="https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/vPod-linux-x64-0.10.0-test.1.tar.gz">Linux <small>vPod-linux-x64-0.10.0-test.1.tar.gz</small></a><a class="go" href="https://github.com/ryan-specter/y2linux-vpod/releases/download/0.9.0/vPod-Android-0.10.0.apk">Android <small>vPod-Android-0.10.0.apk</small></a></p><p class="small"><a href="https://github.com/ryan-specter/y2linux-vpod/releases/tag/0.9.0">Every preview release on GitHub (tag 0.9.0)</a>. vPod is a preview: expect bugs, and <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">tell us what goes wrong</a>.</p></div>
-<p class="small"><strong>vPod is an iPod Classic emulator: an iPod emulator for the Innioasis Y2.</strong> Iridium is the Linux distribution, forked from <a href="https://github.com/SchulzCode/Y2Linux">Y2Linux</a>, that runs it on the Innioasis Y2.</p>
-<p class="small">Iridium and vPod are made by <a href="https://ko-fi.com/teamslide">Ryan Specter</a> with AI coding tools (agentic development tools): Claude, Antigravity, Freebuff and Grok Build. This is a hobby project with no tie to Apple or Innioasis. iPod, iTunes and Finder are Apple’s names, used here to say what works with what. Every screen on this site is a real picture taken from the running software. Pictures of the Y2 are upscaled from its 320 x 240 display with the same smoothing the Y2 uses; pictures of the Mac and Android apps are shown as the apps drew them, and the Android phone on the vPod page is a drawn mockup frame around the app’s own capture. On everyday phones and computers the pictures can look softer or less sharp than the real screen on a Y2.</p>
-<p class="small"><strong>This is iPod classic firmware throughout, running on an experimental iPod classic emulator that is improving regularly.</strong> If you need help or run into an issue, <a href="https://discord.gg/zHrT2zrcek">join the Discord</a> and send a message, or <a href="https://github.com/ryan-specter/y2linux-vpod/issues/new">open an issue on GitHub</a>. Feature requests are welcome too.</p>
-</div></footer><!-- /end -->
-<script src="../../shared/get.js" defer></script>
+
+<footer class="donations">
+  <div class="don-head">
+    <h2>These projects run on donations</h2>
+    <p>Running the firmware archive, the updater and the gallery costs about $200 a month.
+       A coffee, a one-off gift, or simply sharing 100 MB on Honeygain — it all adds up.</p>
+  </div>
+  <div class="don-grid" aria-label="Ways to make a contribution">
+    <a class="don-card primary" href="https://ko-fi.com/teamslide" target="_blank" rel="noopener noreferrer"><span><strong>Donate on Ko-fi</strong><small>Support on Ko-fi</small></span></a>
+    <a class="don-card bmac" href="https://buymeacoffee.com/ryanspecter" target="_blank" rel="noopener noreferrer"><span aria-hidden="true">☕</span><span><strong>Buy Me a Coffee</strong><small>Support on BMAC</small></span></a>
+    <a class="don-card boosty" href="https://boosty.to/ryanspecter" target="_blank" rel="noopener noreferrer"><span><strong>Donate on Boosty</strong><small>Support on Boosty</small></span></a>
+    <a class="don-card" href="https://paypal.me/RyanSpecter282" target="_blank" rel="noopener noreferrer">PayPal — Donate</a>
+    <a class="don-card" href="https://revolut.me/rspecter" target="_blank" rel="noopener noreferrer">Revolut — Donate</a>
+    <a class="don-card" href="https://www.patreon.com/ryanspecter" target="_blank" rel="noopener noreferrer">Patreon — Donate</a>
+  </div>
+  <p class="don-free">No spare change? <a href="https://join.honeygain.com/ITSRY2B5D7" target="_blank" rel="noopener noreferrer">Help for free with Honeygain</a>.</p>
+</footer>
+
+<script src="app.js"></script>
 </body>
 </html>

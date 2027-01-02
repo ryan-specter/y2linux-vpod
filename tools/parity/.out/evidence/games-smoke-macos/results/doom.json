@@ -1,0 +1,87 @@
+{
+  "id": "doom",
+  "name": "doom",
+  "kind": "reprise",
+  "zip": "/Users/ryan/Documents/GitHub/vpod-linux/games/reprise/doom.zip",
+  "at": "2027-01-01T13:11:06Z",
+  "install": {
+    "ok": true,
+    "games": [
+      "reprise-doom"
+    ],
+    "message": "Installed 1 game(s): reprise-doom"
+  },
+  "list_name": "Doom",
+  "list_row": 0,
+  "launched": true,
+  "launch_s": 0.6,
+  "gameplay": {
+    "frames": 20,
+    "distinct": 14,
+    "fps": 3.64,
+    "distinct_fps": 2.68,
+    "p95_gap_ms": 1507.2,
+    "max_gap_ms": 1671.0,
+    "colors_min": 114,
+    "colors_max": 174,
+    "first_hash": "23db5c0fff26340fecb37b5269533fcc6194bacb",
+    "last_hash": "0d31f522ca011128216bb4a065bf078ede716618",
+    "seconds": 8.0,
+    "buckets": [
+      {
+        "at": 0.0,
+        "seconds": 2.0,
+        "frames": 3,
+        "distinct": 3,
+        "fps": 1.23,
+        "colors_max": 173
+      },
+      {
+        "at": 2.0,
+        "seconds": 2.0,
+        "frames": 9,
+        "distinct": 5,
+        "fps": 5.77,
+        "colors_max": 174
+      },
+      {
+        "at": 4.0,
+        "seconds": 2.0,
+        "frames": 8,
+        "distinct": 8,
+        "fps": 24.79,
+        "colors_max": 116
+      },
+      {
+        "at": 6.0,
+        "seconds": 2.0,
+        "frames": 0,
+        "distinct": 0,
+        "fps": 0.0,
+        "colors_max": 0
+      }
+    ]
+  },
+  "audio": {
+    "bytes": 1421312,
+    "samples": 710656,
+    "nonzero_pct": 63.1,
+    "rates": []
+  },
+  "responsive_inputs": "8/20",
+  "failure": "",
+  "frames": {
+    "main_menu": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/doom/00-main-menu.png",
+    "list_selected": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/doom/02-list-selected.png",
+    "launch": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/doom/03-launch.png",
+    "ready": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/doom/04-ready.png",
+    "gameplay_mid": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/doom/05-gameplay-mid.png",
+    "gameplay_end": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/doom/06-gameplay-end.png"
+  },
+  "runner_exit": null,
+  "notable_log": [
+    "s5l8702: mmap DRAM @ 0x08000000 (+0x6000000) failed: Operation not permitted",
+    "s5l8702: mmap IRAM0_HI @ 0x00002000 (+0x3e000) failed: Invalid argument"
+  ],
+  "log_tail": "lost, gap 23 ms)\ntime: handlers 0 (0 ms, of it asleep 725 ms, COP 0 ms, caught up 0 ms) jit: step 833198 read 1534223 write 1427969 link 121031 validate 0 priv 1821425 stepcls 0/0/0/833198 cop 0 at 00000000 (asleep) native 0 presents 80\nirqs: L1=120 L8=2001 L16=38137 L21=164 L23=19 L29=674 dspjobs=0  vic0 en 21a7010f raw 00010000 vic1 en 00000002 raw 00000000\nstop: hibernated (input asked for it)\n"
+}

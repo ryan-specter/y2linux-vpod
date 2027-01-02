@@ -1,0 +1,8 @@
+{
+  "check": "fps-gate",
+  "host": "y1",
+  "status": "skip",
+  "detail": "no Innioasis Y1 device attached to this Mac; Y1 guest FPS must be measured on a Y1 device",
+  "evidence": "tools/parity/.out/evidence/fps-gate-y1/skip.txt",
+  "at": "2027-01-01T13:15:35Z"
+}

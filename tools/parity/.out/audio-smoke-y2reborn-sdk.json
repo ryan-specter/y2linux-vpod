@@ -1,0 +1,8 @@
+{
+  "check": "audio-smoke",
+  "host": "y2reborn-sdk",
+  "status": "skip",
+  "detail": "y2reborn-sdk host is not runnable on this macOS device; no measured audio path here",
+  "evidence": "",
+  "at": "2027-01-01T13:15:33Z"
+}

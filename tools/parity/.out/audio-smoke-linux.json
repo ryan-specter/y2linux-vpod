@@ -1,0 +1,8 @@
+{
+  "check": "audio-smoke",
+  "host": "linux",
+  "status": "fail",
+  "detail": "Linux host vpod-host.c failed to build on macOS: 1 error generated.",
+  "evidence": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/audio-smoke-linux/report.txt",
+  "at": "2027-01-01T13:12:34Z"
+}

@@ -1,0 +1,87 @@
+{
+  "id": "12100",
+  "name": "Bejeweled",
+  "kind": "clickwheel",
+  "zip": "/Users/ryan/Documents/GitHub/vpod-linux/games/clickwheel-games/Bejeweled 1.1 [12100].zip",
+  "at": "2027-01-01T13:08:12Z",
+  "install": {
+    "ok": true,
+    "games": [
+      "12100"
+    ],
+    "message": "Installed 1 game(s): 12100"
+  },
+  "list_name": "Bejeweled",
+  "list_row": 0,
+  "launched": true,
+  "launch_s": 0.62,
+  "gameplay": {
+    "frames": 110,
+    "distinct": 110,
+    "fps": 13.55,
+    "distinct_fps": 13.68,
+    "p95_gap_ms": 241.2,
+    "max_gap_ms": 1689.0,
+    "colors_min": 208,
+    "colors_max": 2877,
+    "first_hash": "7906ae113d1d9c11d1b33614510d5fcf9ae133e1",
+    "last_hash": "5f5e626b839d6183d617991845c3325a30543612",
+    "seconds": 8.05,
+    "buckets": [
+      {
+        "at": 0.0,
+        "seconds": 2.0,
+        "frames": 12,
+        "distinct": 12,
+        "fps": 6.54,
+        "colors_max": 1571
+      },
+      {
+        "at": 2.0,
+        "seconds": 2.0,
+        "frames": 4,
+        "distinct": 4,
+        "fps": 5.56,
+        "colors_max": 524
+      },
+      {
+        "at": 4.0,
+        "seconds": 2.0,
+        "frames": 48,
+        "distinct": 48,
+        "fps": 28.49,
+        "colors_max": 2877
+      },
+      {
+        "at": 6.0,
+        "seconds": 2.0,
+        "frames": 44,
+        "distinct": 44,
+        "fps": 22.18,
+        "colors_max": 2074
+      }
+    ]
+  },
+  "audio": {
+    "bytes": 1433600,
+    "samples": 716800,
+    "nonzero_pct": 99.4,
+    "rates": []
+  },
+  "responsive_inputs": "14/18",
+  "failure": "",
+  "frames": {
+    "main_menu": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/12100/00-main-menu.png",
+    "list_selected": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/12100/02-list-selected.png",
+    "launch": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/12100/03-launch.png",
+    "ready": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/12100/04-ready.png",
+    "gameplay_mid": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/12100/05-gameplay-mid.png",
+    "gameplay_end": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/12100/06-gameplay-end.png"
+  },
+  "runner_exit": null,
+  "notable_log": [
+    "s5l8702: mmap DRAM @ 0x08000000 (+0x6000000) failed: Operation not permitted",
+    "s5l8702: mmap IRAM0_HI @ 0x00002000 (+0x3e000) failed: Invalid argument"
+  ],
+  "log_tail": "23 ms)\ntime: handlers 0 (0 ms, of it asleep 6 ms, COP 0 ms, caught up 0 ms) jit: step 2478296 read 4753554 write 5988997 link 131674 validate 0 priv 6231937 stepcls 0/0/0/2478296 cop 0 at 00000000 (asleep) native 0 presents 441\nirqs: L1=120 L8=1996 L16=57537 L18=87 L21=45 L23=23 L29=1042 dspjobs=416  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000\nstop: hibernated (input asked for it)\n"
+}

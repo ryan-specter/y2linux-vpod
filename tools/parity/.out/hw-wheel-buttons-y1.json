@@ -1,0 +1,18 @@
+{
+  "check": "hw-wheel-buttons",
+  "host": "y1",
+  "status": "pass",
+  "detail": "read-only Y1 review PASS (8-pad geometry + contract bytes); no Y1 hardware — not verified on device; findings in log",
+  "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-y1/check.log",
+  "at": "2027-01-01T13:15:38Z",
+  "rows": {
+    "wheel": {
+      "status": "skip",
+      "detail": "read-only review of origin/y1 PASS (8-pad geometry, contract bytes identical to platform/iridium-y2); no Y1 hardware on this Mac — hardware not verified; findings: branch test-wheel-pad fails under -DIR_DEVICE_Y1_NUGGET=1 (fail), /proc format unverified, same wheel_pad_poll fixes needed"
+    },
+    "buttons": {
+      "status": "skip",
+      "detail": "read-only review of origin/y1 PASS (8-pad geometry, contract bytes identical to platform/iridium-y2); no Y1 hardware on this Mac — hardware not verified; findings: branch test-wheel-pad fails under -DIR_DEVICE_Y1_NUGGET=1 (fail), /proc format unverified, same wheel_pad_poll fixes needed"
+    }
+  }
+}

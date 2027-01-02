@@ -1,7 +1,7 @@
 # Iridium Alpine (`apk`) Package Update Plan
 
-**Status:** Plan — not yet implemented or verified on the player  
-**Date:** 2026-12-22  
+**Status:** Partly implemented (2027-01-02): the signed Alpine repository for the first package, `vpod` (versions `0.10.1-r1` and `0.10.2-r1`), is published on GitHub Pages at `https://ryan-specter.github.io/y2linux-vpod/apk/v1/armv7/` (section 3, "Published repository"); the 9-package split, `iridium-keys`, `iridium-pkg` and the on-player update path are still open. Verified over the public URL in an `alpine:3.20` armv7 container; not run on a Y2 player.  
+**Date:** 2026-12-22 (hosting published 2027-01-02)  
 **Scope:** Self-updating Iridium and vPod userspace packages on the Innioasis Y2 after a single first-install flash.  
 **Mission:** Serves the delivery and maintenance workstream (`docs/plan/13-delivery.md`). Replaces full-image reflashing for userspace updates while keeping Y2Linux base OS updates on the existing signed recovery OTA (`firmware/iridium_channel.py`) and keeping syncing, scroll-wheel mapping, GUI performance, and audio unregressed.
 
@@ -115,7 +115,7 @@ Do **not** run `apk --root /` on Y2Linux.
 - **Reasons:**
   - RSA `.rsa.pub` keys work with both `apk-tools` 2.x and 3.x out of the box without key-format conversion.
   - Separating userspace package signing from recovery-OTA signing limits blast radius if a CI package secret is ever compromised.
-- **Where the private key lives:** Only in a protected GitHub Actions Environment secret (`APK_SIGNING_KEY` inside the `apk-release` environment with required-reviewer or tag-only branch protection) plus the owner's offline backup. Never in git, never in any player image, never in `comms/`.
+- **Where the private key lives:** On the build Mac at `~/.config/vpod/keys/iridium-apk-20261222.rsa` (mode 0600, outside git) until it is backed up offline by the owner and added as the protected GitHub Actions Environment secret (`APK_SIGNING_KEY` inside the `apk-release` environment with required-reviewer or tag-only branch protection). Never in git, never in any player image, never in `comms/`.
 - **How the public key reaches the player:** Commit `firmware/keys/iridium-apk-20261222.rsa.pub` in git; `firmware/make-flash-package.py` stages it into `/etc/iridium/apk/keys/` and seeds `/data/iridium/pkgroot/etc/apk/keys/`.
 - **Key rotation (zero-downtime overlap):**
   1. Generate new keypair; sign an updated `iridium-keys` package containing **both** old and new `.rsa.pub` files with the old key.
@@ -128,6 +128,23 @@ Do **not** run `apk --root /` on Y2Linux.
 
 - **Decision:** Host the repository on **GitHub Pages** at `https://ryan-specter.github.io/y2linux-vpod/apk/v1/armv7/`, keeping a **rolling 3-version retention** window per package.
 - **Reason:** `apk` expects `APKINDEX.tar.gz` and `<pkg>-<ver>.apk` in one stable flat HTTPS directory path. GitHub Releases tie assets to per-tag URLs that break a single `APKINDEX` across versions, whereas GitHub Pages serves stable directory paths directly over HTTPS/CDN with no redirect gymnastics.
+
+### Published repository (2027-01-02)
+
+- **Status:** live on GitHub Pages (origin/main commit `2553627f`, pushed 2027-01-02 06:05Z; Pages published 06:09Z). Verified 2027-01-02 06:12-06:45Z: all five public files HTTP 200 with expected sizes, downloaded SHA-256s match, `SHA256SUMS` checks OK, and an `alpine:3.20` armv7 container with only the published key verified the signed index and installed `vpod-0.10.2-r1`.
+- **Directory URL (index + packages):** `https://ryan-specter.github.io/y2linux-vpod/apk/v1/armv7/` — published from `www/apk/v1/armv7/` in the site tree.
+- **One-line `/etc/apk/repositories` entry** (for `/data/iridium/pkgroot/etc/apk/repositories`; never Alpine `main`/`community`):
+  `https://ryan-specter.github.io/y2linux-vpod/apk/v1`
+  (`apk` appends `armv7/APKINDEX.tar.gz` to a repository line, so the entry is the parent of the `armv7/` directory; verified with apk-tools 2.14.4 in an `alpine:3.20` armv7 container, which fetched `armv7/APKINDEX.tar.gz` and `armv7/vpod-0.10.2-r1.apk` from the repository root).
+- **Public key URL:** `https://ryan-specter.github.io/y2linux-vpod/apk/v1/keys/iridium-apk-20261222.rsa.pub` (800 B, SHA-256 `ed64c16db2235355e3c886037a14786350bceb7381b869708639f4d2b9b56a35`); committed at `firmware/keys/iridium-apk-20261222.rsa.pub`. Install it as `/data/iridium/pkgroot/etc/apk/keys/iridium-apk-20261222.rsa.pub`.
+- **Signing key:** RSA-4096 `iridium-apk-20261222` signs both the package and the index (`.SIGN.RSA.iridium-apk-20261222.rsa.pub`). Private key path on the build Mac: `~/.config/vpod/keys/iridium-apk-20261222.rsa` (mode 0600, outside git; path only, never in the repo, site, logs or comms). Ryan still needs to back it up and add it as the `APK_SIGNING_KEY` Actions secret.
+- **Packages (the vPod Alpine armv7 full payload, 39 files, 141.5 MB installed, `depends="alsa-utils python3"` plus detected SDL2/musl `so:` deps):**
+  - `vpod-0.10.2-r1.apk` — current; built from pushed `origin/platform/alpine-armv7` commit `65d544d0` (A/V sound clock + `VPOD_AV_LAG_MS` from d238811a, on top of 9f0bfbd1 VPOD-64 music playback, 9d0cf6a8 Get More, VPOD-95 frameout fix, VPOD-65/107 wave 1) with `APKBUILD` bumped to `pkgver=0.10.2`, `pkgrel=1`. 99,771,898 B, SHA-256 `b033ba10d13f19fbbfb9daeeddc3db7baafdad139a9dce4b53366ac29a96140d`; built 2027-01-02 04:09:41-04:14:24Z with `SOURCE_DATE_EPOCH=1798862981`. Release/handoff name `vPod-Alpine-armv7-0.10.2-20270102T0409Z-full.apk`.
+  - `vpod-0.10.1-r1.apk` — retained (same `0.10.1` version as the live release asset `vPod-Alpine-armv7-0.10.1-20270102T0204Z-full.apk`, asset id 987454625 on release v0.10.0); built from `origin/platform/alpine-armv7` `9f0bfbd1` with `APKBUILD` `pkgver=0.10.1`, `pkgrel=1`. 99,769,869 B, SHA-256 `21cb64074bf6942ab65a444a58b4dbd94ad958017c204aadfe559c63206c62e2`; built 2027-01-02 02:04:58-02:09:42Z with `SOURCE_DATE_EPOCH=1798855498`.
+  Inside the repository each file keeps `<pkgname>-<pkgver>-r<pkgrel>.apk` as `apk` requires; the build UTC time (`builddate` in `.PKGINFO`, `t:` in `APKINDEX`) is `2027-01-02T02:04:58Z` for 0.10.1 and `2027-01-02T04:09:41Z` for 0.10.2, and the release/handoff names carry version and UTC.
+- **Repository files:** `www/apk/v1/armv7/{APKINDEX.tar.gz,vpod-0.10.1-r1.apk,vpod-0.10.2-r1.apk,SHA256SUMS}` and `www/apk/v1/keys/iridium-apk-20261222.rsa.pub`. `APKINDEX.tar.gz` (1,095 B) lists both versions (`0.10.1-r1` `t:1798855498`, `0.10.2-r1` `t:1798862981`); SHA-256 `bb945c5af96520d71406144ce48a0768a382419d3c1f42df43846cf8498de1d3`.
+- **Publishing script:** `tools/publish-apk-repo.sh --apk <file.apk>` copies the package and public key into the site tree, runs `apk index --rewrite-arch armv7`, signs `APKINDEX.tar.gz` with `abuild-sign`, prunes to the newest 3 versions per package, and writes `SHA256SUMS`.
+- **Next:** the 9-package split (section 1), `iridium-keys`, `iridium-pkg` and the on-player safe-update lifecycle (sections 2 and 6) are not built yet; this first package is the whole vPod Alpine armv7 payload.
 
 ### Measured sizes (2026-12-22, MacBook Air)
 

@@ -1,0 +1,11 @@
+# VPOD-64 → all: music DSP model fixes + ALAC landed in every tree (uncommitted)
+
+Landed (uncommitted, additive) in `vpod-port`, `vpod-linux` master and all 7 `.cache/wt-*` platform worktrees:
+
+- `firmware/runner/s5l8702.c`: (1) mono songs' DSP slots now carry mono 16-bit samples (the OS's `audio_output_ready` copies `count*2` bytes and expands to stereo itself; writing stereo pairs made mono tracks play at half speed with gaps); (2) ALAC (codec mode 3): codec mode read from the parameter block at `0x2203FF00` at the first job (not `dsp_start`); ALAC single-slot ring (size 1, units 0x2000, index always 0); decode → `dsp.pcm` → slot; `dsp.in` 65544 B, `dsp.pcm` 4096 stereo frames.
+- `firmware/runner/alac.c`, `alac.h`, `ALACAudioTypes.h`, `ALACBitUtilities.h`, `aglib.h`, `dplib.h`, `matrixlib.h` (new): Apple ALAC reference decoder, Apache-2.0 (Copyright (c) 2011 Apple Inc.); `alac.c` is self-contained.
+- `firmware/poc/podium-library.c` (vpod-port, vpod-linux): AIFF/AIFC scan + ALAC label.
+- `alac.c` added to every runner compile list: `platform/*/build.sh`, `platform/linux/Makefile`, `platform/windows/CMakeLists.txt`, `platform/alpine-armv7/APKBUILD`, `platform/web/build.sh` + `test-web.sh`, `tools/build-poc.sh`, `tools/parity/checks/audio/macos_check.py`, `tools/parity/checks/wheel-buttons/macos_runner.py`, `tools/test-classic-ui`, `tools/classic-idle-probe`, `tools/classic-ui-cadence`, `tools/parity/checks/games-smoke.sh`, `firmware/poc/tests/test-s5l8702.sh`, `firmware/poc/tests/test-aac-songs.sh`.
+- `licenses/THIRD-PARTY.md` row + `licenses/ALAC-APACHE-2.0.txt` where the tree has `licenses/` (vpod-port, vpod-linux, wt-iridium-y2, wt-y2reborn-sdk; the other worktrees are sparse checkouts without it).
+
+Verified on macOS headless (RepriseOS reprise.bin): ALAC 24/16 stereo bit-exact vs ffmpeg, ALAC mono corr 1.0 (−72 dB), AAC mono corr 1.0 (−70.9 dB), WAV/AIFF bit-exact; MP3/AAC stereo model tee bit-exact. Under host load ~50 the guest output drops ~116 ms buffers in every format incl. CPU-decoded AIFF/WAV (0 KB lost at sink; model tee bit-exact) — guest pacing under load, not the model. Volume keys change FRAMEOUT_EVENT_VOLUME (0x94→0xbd→0xe8); wheel detents on Now Playing did not scrub in the harness. Not verified: non-macOS builds, Audible, seek UI, vol-down. Report: artifacts reports/VPOD-64.md, evidence renders/VPOD-64/.

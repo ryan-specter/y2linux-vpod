@@ -13,7 +13,7 @@ evdir="$PARITY_EVIDENCE_DIR"
 log="$evdir/linux-host.log"
 rowsfile="$evdir/rows.json"
 
-wt=$(parity_worktree platform/linux wt-linux) || {
+wt=$(parity_worktree platform/linux wt-linux platform/linux firmware/runner firmware/poc firmware/guest) || {
     reason="could not create a detached worktree of platform/linux under ${VPOD_PARITY_WORK_ROOT:-$HOME/.capy/work/VPOD-49}"
     printf '%s\n' "$reason" >"$log"
     logrel=$(parity_rel "$log")

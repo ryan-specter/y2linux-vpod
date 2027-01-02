@@ -1,0 +1,12 @@
+{
+  "wheel": {
+    "status": "pass",
+    "detail": "VpodWheelInputTest PASS (javac host test): display-only capacitive wheel model \u2014 placement indicator, liftoff/reposition window, relative landing, velocity decay, phase wrap, force rest",
+    "evidence": "tools/parity/.out/logs/wheel-buttons-android.log"
+  },
+  "buttons": {
+    "status": "skip",
+    "detail": "no Android host button test runnable on this Mac (VpodWheelInputTest covers the wheel indicator model only; APK/device input not run)",
+    "evidence": "tools/parity/.out/logs/wheel-buttons-android.log"
+  }
+}

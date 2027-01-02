@@ -15,6 +15,6 @@ rowsfile="$evdir/rows.json"
 reason="no Y1 worktree or attached Y1 device on this Mac; Y1 hardware checks belong to the Y1 port author and the Y1/Y2 device lane"
 printf '%s\n' "$reason" >"$log"
 logrel=$(parity_rel "$log")
-parity_skip_all_rows "$rowsfile" "$reason" "$logrel"
+parity_skip_all_rows "$rowsfile" "no Y1 worktree or attached Y1 device on this Mac" "$logrel"
 parity_emit skip "$reason" "$logrel" "$rowsfile"
 exit 0

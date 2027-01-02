@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "started_at": "2027-01-01T13:05:06+00:00",
+  "finished_at": "2027-01-01T13:05:26+00:00",
+  "duration_seconds": 19.74,
+  "root": "/Users/ryan/Documents/GitHub/vpod-linux",
+  "host": "Ryans-Air.lan",
+  "git": "717b71d4",
+  "arguments": {
+    "list": false,
+    "only": [
+      "test-classic-ui",
+      "test-snapshot-guard",
+      "test-video-yuv",
+      "test-video-mode",
+      "test-video-find",
+      "test-video-pace",
+      "test-wheel-pad"
+    ],
+    "skip": [],
+    "jobs": 1,
+    "timeout": 900.0,
+    "build": "never",
+    "build_timeout": 900.0,
+    "device": "off",
+    "device_timeout": 30.0,
+    "json": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/shared-runner-macos/test-all.json",
+    "log_dir": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/shared-runner-macos/test-all-runs",
+    "iterations": 1,
+    "watch": false,
+    "interval": 2.0,
+    "quiet": false,
+    "fail_fast": false
+  },
+  "counts": {
+    "passed": 4,
+    "failed": 3,
+    "skipped": 0,
+    "timed_out": 0,
+    "total": 7
+  },
+  "failed_names": [
+    "test-classic-ui",
+    "test-snapshot-guard",
+    "test-video-find"
+  ],
+  "build": null,
+  "device": null,
+  "usb_ip": null,
+  "tests": [
+    {
+      "name": "test-classic-ui",
+      "kind": "shell",
+      "status": "fail",
+      "duration_seconds": 7.738,
+      "returncode": 1,
+      "log": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-classic-ui.log",
+      "detail": "exit status 1",
+      "output_tail": "test-classic-ui: building the production machine for this host\ndev_soc.c:837:44: error: use of undeclared identifier 'SOCK_NONBLOCK'\n  837 |         fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);\n      |                                            ^~~~~~~~~~~~~\n1 error generated.\ndram_backing.c:48:14: error: call to undeclared function 'memfd_create'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]\n   48 |     int fd = memfd_create(\"guest-dram\", MFD_CLOEXEC);\n      |              ^\n1 error generated.\nmain.c:116:5: error: use of undeclared identifier 'cpu_set_t'\n  116 |     cpu_set_t set;\n      |     ^~~~~~~~~\nmain.c:118:9: error: call to undeclared function 'sched_getaffinity'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]\n  118 |     if (sched_getaffinity(0, sizeof set, &set) == 0) {\n      |         ^\nmain.c:118:37: error: use of undeclared identifier 'set'\n  118 |     if (sched_getaffinity(0, sizeof set, &set) == 0) {\n      |                                     ^~~\nmain.c:118:43: error: use of undeclared identifier 'set'\n  118 |     if (sched_getaffinity(0, sizeof set, &set) == 0) {\n      |                                           ^~~\nmain.c:120:29: error: use of undeclared identifier 'CPU_SETSIZE'\n  120 |         for (int i = 0; i < CPU_SETSIZE; i++) {\n      |                             ^~~~~~~~~~~\nmain.c:121:18: error: call to undeclared function 'CPU_ISSET'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]\n  121 |             if (!CPU_ISSET(i, &set))\n      |                  ^\nmain.c:121:32: error: use of undeclared identifier 'set'\n  121 |             if (!CPU_ISSET(i, &set))\n      |                                ^~~\nmain.c:135:5: error: call to undeclared function 'CPU_ZERO'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]\n  135 |     CPU_ZERO(&set);\n      |     ^\nmain.c:135:15: error: use of undeclared identifier 'set'\n  135 |     CPU_ZERO(&set);\n      |               ^~~\nmain.c:136:5: error: call to undeclared function 'CPU_SET'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]\n  136 |     CPU_SET(core, &set);\n      |     ^\nmain.c:136:20: error: use of undeclared identifier 'set'\n  136 |     CPU_SET(core, &set);\n      |                    ^~~\nmain.c:137:9: error: call to undeclared function 'sched_setaffinity'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]\n  137 |     if (sched_setaffinity(0, sizeof set, &set)) perror(\"runner: sched_setaffinity\");\n      |         ^\nmain.c:137:37: error: use of undeclared identifier 'set'\n  137 |     if (sched_setaffinity(0, sizeof set, &set)) perror(\"runner: sched_setaffinity\");\n      |                                     ^~~\nmain.c:137:43: error: use of undeclared identifier 'set'\n  137 |     if (sched_setaffinity(0, sizeof set, &set)) perror(\"runner: sched_setaffinity\");\n      |                                           ^~~\nmain.c:176:19: error: use of undeclared identifier 'RLIMIT_NICE'\n  176 |     if (setrlimit(RLIMIT_NICE, &nl)) perror(\"runner: setrlimit RLIMIT_NICE\");\n      |                   ^~~~~~~~~~~\n15 errors generated.\nIn file included from usb_bridge.c:25:\n./raw_gadget.h:11:10: fatal error: 'asm/ioctl.h' file not found\n   11 | #include <asm/ioctl.h>\n      |          ^~~~~~~~~~~~~\n1 error generated.\nFAIL: the host build of the production machine failed\n"
+    },
+    {
+      "name": "test-snapshot-guard",
+      "kind": "shell",
+      "status": "fail",
+      "duration_seconds": 0.109,
+      "returncode": 1,
+      "log": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-snapshot-guard.log",
+      "detail": "exit status 1",
+      "output_tail": "/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/../snapshot_guard.c:25:12: error: no member named 'st_mtim' in 'struct stat'\n   25 |     if (a->st_mtim.tv_sec != b->st_mtim.tv_sec)\n      |         ~  ^\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/../snapshot_guard.c:25:33: error: no member named 'st_mtim' in 'struct stat'\n   25 |     if (a->st_mtim.tv_sec != b->st_mtim.tv_sec)\n      |                              ~  ^\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/../snapshot_guard.c:26:19: error: no member named 'st_mtim' in 'struct stat'\n   26 |         return a->st_mtim.tv_sec > b->st_mtim.tv_sec;\n      |                ~  ^\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/../snapshot_guard.c:26:39: error: no member named 'st_mtim' in 'struct stat'\n   26 |         return a->st_mtim.tv_sec > b->st_mtim.tv_sec;\n      |                                    ~  ^\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/../snapshot_guard.c:27:15: error: no member named 'st_mtim' in 'struct stat'\n   27 |     return a->st_mtim.tv_nsec > b->st_mtim.tv_nsec;\n      |            ~  ^\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/../snapshot_guard.c:27:36: error: no member named 'st_mtim' in 'struct stat'\n   27 |     return a->st_mtim.tv_nsec > b->st_mtim.tv_nsec;\n      |                                 ~  ^\n6 errors generated.\n"
+    },
+    {
+      "name": "test-video-find",
+      "kind": "shell",
+      "status": "fail",
+      "duration_seconds": 0.094,
+      "returncode": 1,
+      "log": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-find.log",
+      "detail": "exit status 1",
+      "output_tail": "/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:61:12: error: use of undeclared identifier 'PART_LBA'\n   61 |     return PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors +\n      |            ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:68:12: error: use of undeclared identifier 'PART_LBA'\n   68 |     return PART_LBA + RESERVED + (uint64_t)(cluster * 4) / 512;\n      |            ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:180:10: error: use of undeclared identifier 'PART_LBA'\n  180 |     feed(PART_LBA);                                              /* boot sector */\n      |          ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:181:10: error: use of undeclared identifier 'PART_LBA'\n  181 |     feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors); /* root, cluster 2 */\n      |          ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:203:10: error: use of undeclared identifier 'PART_LBA'\n  203 |     feed(PART_LBA);\n      |          ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:204:10: error: use of undeclared identifier 'PART_LBA'\n  204 |     feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors);\n      |          ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:220:10: error: use of undeclared identifier 'PART_LBA'\n  220 |     feed(PART_LBA);\n      |          ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:221:10: error: use of undeclared identifier 'PART_LBA'\n  221 |     feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors);\n      |          ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:260:10: error: use of undeclared identifier 'PART_LBA'\n  260 |     feed(PART_LBA);\n      |          ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:261:10: error: use of undeclared identifier 'PART_LBA'\n  261 |     feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors);\n      |          ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:292:10: error: use of undeclared identifier 'PART_LBA'\n  292 |     feed(PART_LBA);\n      |          ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:293:10: error: use of undeclared identifier 'PART_LBA'\n  293 |     feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors);\n      |          ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:388:10: error: use of undeclared identifier 'PART_LBA'\n  388 |     feed(PART_LBA);\n      |          ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:389:10: error: use of undeclared identifier 'PART_LBA'\n  389 |     feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors); /* root */\n      |          ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:418:10: error: use of undeclared identifier 'PART_LBA'\n  418 |     feed(PART_LBA);\n      |          ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:419:10: error: use of undeclared identifier 'PART_LBA'\n  419 |     feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors);\n      |          ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:454:14: error: use of undeclared identifier 'PART_LBA'\n  454 |         feed(PART_LBA);\n      |              ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:455:14: error: use of undeclared identifier 'PART_LBA'\n  455 |         feed(PART_LBA + RESERVED + (uint64_t)NFATS * vd.fat_sectors);\n      |              ^~~~~~~~\n/Users/ryan/Documents/GitHub/vpod-linux/firmware/poc/tests/test-video-find.c:611:25: error: use of undeclared identifier 'PART_LBA'\n  611 |         media_disk_read(PART_LBA, 1, bpb);\n      |                         ^~~~~~~~\n19 errors generated.\n"
+    },
+    {
+      "name": "test-video-mode",
+      "kind": "shell",
+      "status": "pass",
+      "duration_seconds": 0.672,
+      "returncode": 0,
+      "log": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-mode.log",
+      "detail": "",
+      "output_tail": "test-video-mode: ok\n"
+    },
+    {
+      "name": "test-video-pace",
+      "kind": "shell",
+      "status": "pass",
+      "duration_seconds": 10.411,
+      "returncode": 0,
+      "log": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-pace.log",
+      "detail": "",
+      "output_tail": "video: decoding pace-clip.m4v from 0 ms (pid 84960)\nvideo: frame 1 on the panel (320x240, seq 1, pts 0 ms)\nvideo: frame 15 on the panel (320x240, seq 15, pts 560 ms)\npace: housekeeping only        slice=   0 us poll=8000 us drains=0 polls=419 frames=29/75 span=3.00s fps=9.3 pts=1120\nvideo: decoding pace-clip.m4v from 0 ms (pid 85013)\nvideo: frame 1 on the panel (320x240, seq 1, pts 0 ms)\nvideo: frame 15 on the panel (320x240, seq 15, pts 560 ms)\nvideo: frame 30 on the panel (320x240, seq 30, pts 1160 ms)\nvideo: frame 45 on the panel (320x240, seq 45, pts 1760 ms)\nvideo: frame 60 on the panel (320x240, seq 60, pts 2360 ms)\nvideo: frame 75 on the panel (320x240, seq 75, pts 2960 ms)\nvideo: decoder ended after 75 frames\npace: per-slice drain 300us    slice= 300 us poll=8000 us drains=11158 polls=419 frames=75/75 span=2.96s fps=25.0 pts=2960\nvideo: decoding pace-clip.m4v from 0 ms (pid 85068)\nvideo: frame 1 on the panel (320x240, seq 1, pts 0 ms)\nvideo: frame 15 on the panel (320x240, seq 15, pts 560 ms)\nvideo: frame 30 on the panel (320x240, seq 30, pts 1160 ms)\nvideo: frame 45 on the panel (320x240, seq 45, pts 1760 ms)\nvideo: frame 60 on the panel (320x240, seq 60, pts 2360 ms)\nvideo: frame 75 on the panel (320x240, seq 75, pts 2960 ms)\nvideo: decoder ended after 75 frames\npace: per-slice drain 2ms      slice=2000 us poll=8000 us drains=1675 polls=419 frames=75/75 span=2.97s fps=24.9 pts=2960\ntest-video-pace: ok (8 ms only 29/75 -> per-slice 75/75 and 2 ms 75/75)\n"
+    },
+    {
+      "name": "test-video-yuv",
+      "kind": "shell",
+      "status": "pass",
+      "duration_seconds": 0.421,
+      "returncode": 0,
+      "log": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-video-yuv.log",
+      "detail": "",
+      "output_tail": "video yuv: ok\n"
+    },
+    {
+      "name": "test-wheel-pad",
+      "kind": "shell",
+      "status": "pass",
+      "duration_seconds": 0.285,
+      "returncode": 0,
+      "log": "tools/parity/.out/evidence/shared-runner-macos/test-all-runs/20270101-130506/test-wheel-pad.log",
+      "detail": "",
+      "output_tail": "test-wheel-pad: ok\n"
+    }
+  ]
+}

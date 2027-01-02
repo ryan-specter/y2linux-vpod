@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>vPod web mock (web-smoke driver test)</title>
+<style>
+  body { margin: 0; font-family: sans-serif; }
+  #screen { display: block; width: 320px; height: 240px; background: #000; }
+  #wheel { position: relative; width: 180px; height: 180px; border-radius: 50%; background: #ccc; margin: 12px; }
+  #select { position: absolute; left: 50%; top: 50%; width: 60px; height: 60px; margin: -30px 0 0 -30px; border-radius: 50%; background: #999; }
+  .xp-switch button { padding: 6px 12px; }
+  #leaveGame { padding: 6px 12px; }
+  #shelf { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; }
+  .game { padding: 8px 12px; }
+</style>
+</head>
+<body class="play">
+<header>
+  <nav class="xp-switch">
+    <button data-xp="play" aria-pressed="true">vPod Play</button>
+    <button data-xp="vpod" aria-pressed="false">vPod</button>
+  </nav>
+  <span id="statusText">starting…</span>
+</header>
+<section id="transfer" hidden><span id="transferDetail"></span></section>
+<div id="bars"></div>
+<div id="gameLoader" hidden><p id="loaderPhase"></p><p id="loaderDetail"></p></div>
+<div id="device">
+  <canvas id="screen" width="320" height="240"></canvas>
+  <div id="wheel"><span id="select"></span></div>
+</div>
+<button id="leaveGame" hidden>Back To Games</button>
+<h2 id="gameTitle"></h2>
+<div id="shelf"></div>
+<div id="log"></div>
+<script src="app.js"></script>
+</body>
+</html>

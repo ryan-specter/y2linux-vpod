@@ -1,0 +1,12 @@
+{
+  "games": {
+    "status": "skip",
+    "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'y2reborn-sdk' is not exercised from here (no runner/guest image for it on this Mac)",
+    "evidence": "tools/parity/.out/logs/games-smoke-y2reborn-sdk.log"
+  },
+  "homebrew": {
+    "status": "skip",
+    "detail": "games-smoke drives the macOS headless Classic runner on this machine; host 'y2reborn-sdk' is not exercised from here (no runner/guest image for it on this Mac)",
+    "evidence": "tools/parity/.out/logs/games-smoke-y2reborn-sdk.log"
+  }
+}

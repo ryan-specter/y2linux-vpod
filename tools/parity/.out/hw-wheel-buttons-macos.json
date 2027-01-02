@@ -1,0 +1,8 @@
+{
+  "check": "hw-wheel-buttons",
+  "host": "macos",
+  "status": "skip",
+  "detail": "macos has no hardware wheel path (emulated wheel input is the wheel-buttons check)",
+  "evidence": "tools/parity/.out/evidence/hw-wheel-buttons-macos/check.log",
+  "at": "2027-01-01T13:11:32Z"
+}

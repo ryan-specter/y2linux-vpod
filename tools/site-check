@@ -170,8 +170,16 @@ def main():
     pages = []
     for base, _, files in os.walk(WWW):
         for name in sorted(files):
-            if name.endswith(".html"):
-                pages.append(os.path.join(base, name))
+            if not name.endswith(".html"):
+                continue
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, WWW).replace(os.sep, "/")
+            # www/vpod/web/index.html is the Web Preview app's own shell, copied
+            # in by the web lane: not a site page, so the page checks and the
+            # sitemap do not apply. The gen copy at vpod/web/about/ stays checked.
+            if rel == "vpod/web/index.html":
+                continue
+            pages.append(path)
     pages.sort()
     password = ""
     if os.path.exists(IGNORED):
@@ -214,6 +222,12 @@ def main():
             if target in checks and frag not in checks[target].ids:
                 errors.append(f"{rel}: missing fragment target {href}")
     for base, _, files in os.walk(WWW):
+        rel = os.path.relpath(base, WWW).replace(os.sep, "/")
+        # The Web Preview bundle root (www/vpod/web) and everything under it is
+        # the web lane's own app code, except vpod/web/about/, which is gen copy
+        # and stays checked like any other site page.
+        if (rel == "vpod/web" or rel.startswith("vpod/web/")) and not rel.startswith("vpod/web/about"):
+            continue
         for name in files:
             if not name.endswith((".css", ".js", ".json", ".html", ".md")):
                 continue

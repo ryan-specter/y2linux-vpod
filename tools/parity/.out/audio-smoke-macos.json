@@ -1,0 +1,8 @@
+{
+  "check": "audio-smoke",
+  "host": "macos",
+  "status": "fail",
+  "detail": "headless Classic runner+RepriseOS: host-codecs pass (native AudioToolbox AAC); music pass (tracks matched: 01-waltz.mp3x1, 02-arpeggio.mp3x1, 03-left-right.m4ax1, 04-tone.wavx1); elapsed pass (elapsed time text +123 px, strip +616 px between repaints 3 s apart; PCM 44464.2 frames/s); volume fail (02-arpeggio.mp3: guest volume-down x6 changed PCM RMS by -0.01 dB (base 4850.3 -> keys 4853.9, wheel 4847.5); HLE classic-output volume hook not installed on macOS (runner: 'loader: no paravirtual page at 0x21000000'))",
+  "evidence": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/audio-smoke-macos/report.txt",
+  "at": "2027-01-01T13:06:52Z"
+}

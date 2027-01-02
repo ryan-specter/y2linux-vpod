@@ -24,7 +24,7 @@ on:
     inputs:
       y2linux_tag:
         description: Y2Linux release tag the packages are built on
-        default: baseline-326
+        default: baseline-384
   push:
     tags: ["iridium-*"]
 
@@ -45,7 +45,7 @@ jobs:
       matrix:
         experience: [iridium, vpod-reprise, vpod-rockbox, vpod-podbox, vpod-rockpod, vpod-classic]
     env:
-      Y2LINUX_TAG: ${{ inputs.y2linux_tag || 'baseline-326' }}
+      Y2LINUX_TAG: ${{ inputs.y2linux_tag || 'baseline-384' }}
     steps:
       - uses: actions/checkout@v4
 

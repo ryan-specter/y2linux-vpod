@@ -8,6 +8,7 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PARITY_ROOT=$(CDPATH= cd -- "$here/../../.." && pwd)
 . "$PARITY_ROOT/tools/parity/lib/hostlib.sh"
 parity_parse "shared-runner" "$@"
+export PATH="/opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin:$PATH"
 
 evdir="$PARITY_EVIDENCE_DIR"
 rowsfile="$evdir/rows.json"
@@ -127,7 +128,15 @@ else:
             st = "pass"
         else:
             st = "skip"
-        detail = "; ".join(f"{t['name']}={status_of(t)}" for t in present)
+        pieces = []
+        for t in present:
+            piece = f"{t['name']}={status_of(t)}"
+            if status_of(t) == "fail":
+                why = failure_reason(t)
+                if why:
+                    piece += f" ({why})"
+            pieces.append(piece)
+        detail = "; ".join(pieces)
         if st == "pass" and "skip" in statuses:
             detail += " (some video unit tests skipped)"
         ev = ", ".join(evidence_of(t, report_rel) for t in present)

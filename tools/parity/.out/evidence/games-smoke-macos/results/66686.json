@@ -1,0 +1,87 @@
+{
+  "id": "66686",
+  "name": "Tetris",
+  "kind": "clickwheel",
+  "zip": "/Users/ryan/Documents/GitHub/vpod-linux/games/clickwheel-games/Tetris 1.2 [66686].zip",
+  "at": "2027-01-01T13:10:02Z",
+  "install": {
+    "ok": true,
+    "games": [
+      "66686"
+    ],
+    "message": "Installed 1 game(s): 66686"
+  },
+  "list_name": "Tetris",
+  "list_row": 2,
+  "launched": true,
+  "launch_s": 0.6,
+  "gameplay": {
+    "frames": 237,
+    "distinct": 237,
+    "fps": 29.72,
+    "distinct_fps": 29.85,
+    "p95_gap_ms": 40.3,
+    "max_gap_ms": 52.9,
+    "colors_min": 1046,
+    "colors_max": 1243,
+    "first_hash": "33924d093ecc8c86b9167f175100aff90d645b6c",
+    "last_hash": "469d5d92bb64cb261322e3aa1090c8eafb15e97e",
+    "seconds": 8.0,
+    "buckets": [
+      {
+        "at": 0.0,
+        "seconds": 2.0,
+        "frames": 59,
+        "distinct": 59,
+        "fps": 29.8,
+        "colors_max": 1243
+      },
+      {
+        "at": 2.0,
+        "seconds": 2.0,
+        "frames": 59,
+        "distinct": 59,
+        "fps": 29.68,
+        "colors_max": 1159
+      },
+      {
+        "at": 4.0,
+        "seconds": 2.0,
+        "frames": 60,
+        "distinct": 60,
+        "fps": 29.71,
+        "colors_max": 1098
+      },
+      {
+        "at": 6.0,
+        "seconds": 2.0,
+        "frames": 59,
+        "distinct": 59,
+        "fps": 29.63,
+        "colors_max": 1099
+      }
+    ]
+  },
+  "audio": {
+    "bytes": 1421312,
+    "samples": 710656,
+    "nonzero_pct": 99.8,
+    "rates": []
+  },
+  "responsive_inputs": "20/20",
+  "failure": "",
+  "frames": {
+    "main_menu": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/66686/00-main-menu.png",
+    "list_selected": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/66686/02-list-selected.png",
+    "launch": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/66686/03-launch.png",
+    "ready": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/66686/04-ready.png",
+    "gameplay_mid": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/66686/05-gameplay-mid.png",
+    "gameplay_end": "/Users/ryan/Documents/GitHub/vpod-linux/tools/parity/.out/evidence/games-smoke-macos/frames/66686/06-gameplay-end.png"
+  },
+  "runner_exit": null,
+  "notable_log": [
+    "s5l8702: mmap DRAM @ 0x08000000 (+0x6000000) failed: Operation not permitted",
+    "s5l8702: mmap IRAM0_HI @ 0x00002000 (+0x3e000) failed: Invalid argument"
+  ],
+  "log_tail": "24 ms)\ntime: handlers 0 (0 ms, of it asleep 5 ms, COP 0 ms, caught up 0 ms) jit: step 2055914 read 3900605 write 4990671 link 139684 validate 0 priv 5192744 stepcls 0/0/0/2055914 cop 0 at 00000000 (asleep) native 0 presents 381\nirqs: L1=120 L8=1988 L16=61254 L18=87 L21=64 L23=23 L29=1101 dspjobs=478  vic0 en 21a7010f raw 00000000 vic1 en 00000002 raw 00000000\nstop: hibernated (input asked for it)\n"
+}

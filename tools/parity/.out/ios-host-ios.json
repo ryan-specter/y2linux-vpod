@@ -1,10 +1,10 @@
 {
   "check": "ios-host",
   "host": "ios",
-  "status": "skip",
-  "detail": "platform/ios branch checkout lacks build.sh test-battery.sh test-notices.sh test-storage.sh build.sh test-ios-boot.sh (uncommitted in another lane's worktree .cache/wt-ios); 1 test step(s) ran",
+  "status": "pass",
+  "detail": "iOS host check PASS: 6 step(s) (simulator build + host tests + in-process boot); missing on branch:",
   "evidence": "tools/parity/.out/evidence/ios-host-ios/summary.log",
-  "at": "2027-01-01T04:10:55Z",
+  "at": "2027-01-01T13:14:50Z",
   "rows": {
     "wheel": {
       "status": "pass",
@@ -12,9 +12,9 @@
       "evidence": "tools/parity/.out/evidence/ios-host-ios/test-ios-model.log"
     },
     "boot": {
-      "status": "skip",
-      "detail": "test-ios-boot.sh is not present on the platform/ios branch checkout (uncommitted in another lane's worktree .cache/wt-ios)",
-      "evidence": "tools/parity/.out/evidence/ios-host-ios/summary.log"
+      "status": "pass",
+      "detail": "test-ios-boot PASS: in-process host runner booted the real guest to frames (interpreter); no panic in log",
+      "evidence": "tools/parity/.out/evidence/ios-host-ios/test-ios-boot.log"
     }
   }
 }

@@ -1,52 +1,12 @@
 {
-  "boot": {
-    "status": "skip",
-    "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-    "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log"
-  },
   "wheel": {
-    "status": "skip",
-    "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+    "status": "pass",
+    "detail": "portable unit tests: input=pass battery=pass store=skip (Win32-only test; cross-compiled with MinGW); Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store) (runtime not executed: no Windows host or Wine on this Mac)",
     "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log"
   },
   "buttons": {
-    "status": "skip",
-    "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-    "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log"
-  },
-  "audio": {
-    "status": "skip",
-    "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-    "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log"
-  },
-  "video": {
-    "status": "skip",
-    "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-    "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log"
-  },
-  "video-seek": {
-    "status": "skip",
-    "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-    "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log"
-  },
-  "homebrew": {
-    "status": "skip",
-    "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-    "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log"
-  },
-  "games": {
-    "status": "skip",
-    "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-    "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log"
-  },
-  "fps": {
-    "status": "skip",
-    "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
-    "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log"
-  },
-  "save-restore": {
-    "status": "skip",
-    "detail": "Windows host cross-built (Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store)); runtime not executed (no Windows host or Wine on this Mac) and test-input.c/test-battery.c/test-store.c are not present on the platform/windows branch checkout",
+    "status": "pass",
+    "detail": "portable unit tests: input=pass battery=pass store=skip (Win32-only test; cross-compiled with MinGW); Docker vpod-mingw:latest compiled src/*.c -Werror and linked vpod-win.exe (direct + store) (runtime not executed: no Windows host or Wine on this Mac)",
     "evidence": "tools/parity/.out/evidence/windows-host-windows/windows-host.log"
   }
 }

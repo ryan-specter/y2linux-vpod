@@ -453,6 +453,111 @@ static void test_dark_picture_shown_with_the_light(void)
     printf("PASS: the picture drawn in the dark is lit\n");
 }
 
+/* While the guest plays, its own light-off idle state (the dimmed Now Playing
+ * screen, then the idle status/time screen) is drawn for a transflective LCD.
+ * The backlit Y2 panel must keep that frame readable at the guest's own idle
+ * dim instead of going black, present the guest's newer frames, and hand the
+ * light back to the guest on any input. Paused/stopped or locked, the panel
+ * darkens as before. */
+static void test_playing_idle_floor(void)
+{
+    static uint32_t pixels[480 * 360];
+    static struct surface surface;
+    struct panel panel = { .fd = -1, .headless = 1, .pixels = pixels, .width = 480, .height = 360, .stride = 480 * 4 };
+    const uint32_t *middle = &pixels[180 * 480 + 240];
+    int upscale = g_guest_upscale;
+
+    reset_state();
+    g_guest_upscale = 0;
+    g_pixel = middle;
+    hal.playing = 1;
+    hal.guest_lit = 1;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit_at_ms = g_fake_ms;
+    set_backlight(20);
+    guest_draws(&panel, &surface, 0xf800);
+
+    /* Light off while playing: the floor holds and the guest's next frame is
+     * presented (the idle status/time screen). */
+    advance_ms(10000);
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 0);
+    if (hal.dark || !hal.idle_lit || hal.guest_level != 0) {
+        printf("FAIL: playing light-off dark=%d idle_lit=%d level=%u\n",
+               hal.dark, hal.idle_lit, hal.guest_level);
+        exit(1);
+    }
+    expect_backlight(IDLE_TRANSFLECTIVE_LEVEL, "playing idle holds the transflective floor");
+    guest_draws(&panel, &surface, 0x07e0);
+    if ((*middle & 0xffffff) != 0x00ff00) {
+        printf("FAIL: idle frame not presented while the floor is lit: %06x\n",
+               *middle & 0xffffff);
+        exit(1);
+    }
+
+    /* Any input wakes the guest: its own brightness level replaces the floor. */
+    hal_input_ms = g_fake_ms;
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 23);
+    if (hal.dark || hal.idle_lit || hal.guest_level != 23) {
+        printf("FAIL: guest wake dark=%d idle_lit=%d level=%u\n",
+               hal.dark, hal.idle_lit, hal.guest_level);
+        exit(1);
+    }
+    expect_backlight(23, "guest wake replaces the idle floor");
+
+    /* Paused or stopped with the light off: the panel goes dark again. */
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 0);
+    expect_backlight(IDLE_TRANSFLECTIVE_LEVEL, "playing holds the floor again");
+    hal_event(FRAMEOUT_EVENT_PLAYSTATE, 0);
+    if (!hal.dark || hal.idle_lit || hal.guest_level != 0) {
+        printf("FAIL: paused idle dark=%d idle_lit=%d level=%u\n",
+               hal.dark, hal.idle_lit, hal.guest_level);
+        exit(1);
+    }
+    expect_backlight(0, "paused idle darkens the panel");
+
+    /* Locked while playing: hold keeps the dark panel, not the idle floor. */
+    reset_state();
+    hal.playing = 1;
+    hal.held = 1;
+    hal.guest_lit = 1;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit_at_ms = g_fake_ms;
+    set_backlight(20);
+    hal_event(FRAMEOUT_EVENT_BACKLIGHT, 0);
+    if (!hal.dark || hal.idle_lit) {
+        printf("FAIL: locked playing idle dark=%d idle_lit=%d\n", hal.dark, hal.idle_lit);
+        exit(1);
+    }
+    expect_backlight(0, "locked playing idle stays dark");
+
+    /* The runner's exported screen-off fallback also keeps the floor while
+     * playing (a guest whose backlight write the front end cannot see). */
+    reset_state();
+    hal.playing = 1;
+    hal.guest_lit = 1;
+    hal.guest_level = 20;
+    hal.last_level = 20;
+    hal.guest_lit_at_ms = g_fake_ms;
+    set_backlight(20);
+    set_guest_power("screen-off-playing\n");
+    advance_ms(2000);
+    hal_poll(&g_rt);
+    if (hal.dark || !hal.idle_lit) {
+        printf("FAIL: exported screen-off while playing dark=%d idle_lit=%d\n",
+               hal.dark, hal.idle_lit);
+        exit(1);
+    }
+    expect_backlight(IDLE_TRANSFLECTIVE_LEVEL, "exported screen-off while playing holds the floor");
+    set_guest_power("active\n");
+
+    g_pixel = NULL;
+    g_guest_upscale = upscale;
+    reset_state();
+    printf("PASS: playing idle floor\n");
+}
+
 /* An iPod that restarts itself, after an update for example, has turned its light
  * off. The start screen has to be lit at once: files may be copied behind it. */
 static void test_restart_screen_is_lit(void)
@@ -2203,6 +2308,7 @@ int main(void)
     test_guest_timeout_and_redarken();
     test_host_power_inheritance();
     test_dark_picture_shown_with_the_light();
+    test_playing_idle_floor();
     test_restart_screen_is_lit();
 
     printf("test-emulator-hal: all tests passed\n");

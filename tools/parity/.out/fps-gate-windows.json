@@ -1,0 +1,8 @@
+{
+  "check": "fps-gate",
+  "host": "windows",
+  "status": "skip",
+  "detail": "no Windows host attached; the shared runner does not cross-compile for Windows yet (VPOD-38: vpod-runner.exe absent), so no guest FPS exists to measure on this Mac",
+  "evidence": "tools/parity/.out/evidence/fps-gate-windows/skip.txt",
+  "at": "2027-01-01T13:12:50Z"
+}
