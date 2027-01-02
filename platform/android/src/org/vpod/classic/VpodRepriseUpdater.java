@@ -60,6 +60,14 @@ final class VpodRepriseUpdater {
 
     static Result update(File drive, File bodyDir, File currentBody, File osos,
                          File assemble, File cacheDir) throws Exception {
+        return update(drive, bodyDir, currentBody, osos, assemble, cacheDir, null);
+    }
+
+    /** Update with live progress (docs/INSTALL-PROGRESS.md): the bundle
+     * download reports byte counts and an ETA through the tracker. */
+    static Result update(File drive, File bodyDir, File currentBody, File osos,
+                         File assemble, File cacheDir,
+                         VpodInstallProgress.Tracker progress) throws Exception {
         Result result = new Result();
         File temp = new File(cacheDir, "reprise-update");
         rm(temp);
@@ -83,7 +91,8 @@ final class VpodRepriseUpdater {
 
             String sumsText = fetchText(sumsUrl);
             Map<String, String> sums = parseSums(sumsText);
-            byte[] zip = fetchBytes(bundleUrl, MAX_ZIP);
+            byte[] zip = fetchBytes(bundleUrl, MAX_ZIP, progress);
+            if (progress != null) progress.mark("VERIFYING", 55);
             String wantZip = sums.get(ASSET);
             if (wantZip != null && !wantZip.equalsIgnoreCase(sha256(zip)))
                 throw new IOException("The downloaded RepriseOS bundle is corrupt.");
@@ -337,9 +346,27 @@ final class VpodRepriseUpdater {
     }
 
     private static byte[] fetchBytes(String url, int max) throws IOException {
+        return fetchBytes(url, max, null);
+    }
+
+    /** GET with the shared record's byte counts and ETA when a tracker is
+     * given (docs/INSTALL-PROGRESS.md); otherwise a plain bounded read. */
+    private static byte[] fetchBytes(String url, int max,
+                                     VpodInstallProgress.Tracker tracker) throws IOException {
         HttpURLConnection conn = open(url);
         try (InputStream in = conn.getInputStream()) {
-            return readAll(in, max);
+            if (tracker == null) return readAll(in, max);
+            long total = conn.getContentLength();
+            tracker.begin(total);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+                tracker.chunk(n);
+                if (out.size() > max) throw new IOException("Download is too large.");
+            }
+            return out.toByteArray();
         } finally {
             conn.disconnect();
         }

@@ -378,11 +378,23 @@ public final class VpodAndroidBridge {
      * catalog are kept.
      */
     public static void install(CatalogItem item, List<CatalogItem> all, File drive) throws Exception {
-        install(item, all, drive, new HashSet<String>());
+        install(item, all, drive, new HashSet<String>(), null);
+    }
+
+    /** Install with live progress (docs/INSTALL-PROGRESS.md); the listener
+     * may be null to install silently. */
+    public static void install(CatalogItem item, List<CatalogItem> all, File drive,
+                               ProgressListener listener) throws Exception {
+        install(item, all, drive, new HashSet<String>(), listener);
     }
 
     private static void install(CatalogItem item, List<CatalogItem> all, File drive,
                                 Set<String> seen) throws Exception {
+        install(item, all, drive, seen, null);
+    }
+
+    private static void install(CatalogItem item, List<CatalogItem> all, File drive,
+                                Set<String> seen, ProgressListener listener) throws Exception {
         if (!safeId(item.id)) throw new IOException("Invalid item id: " + item.id);
         if (!seen.add(item.kind + ":" + item.id)) return;
         for (String need : item.requires) {
@@ -401,13 +413,13 @@ public final class VpodAndroidBridge {
                 }
                 throw new IOException(item.name + " needs " + need);
             }
-            install(dep, all, drive, seen);
+            install(dep, all, drive, seen, listener);
         }
         File pending = DriveSetup.pending(drive);
         if (!pending.isDirectory() && !pending.mkdirs()) throw new IOException("Cannot create " + pending);
         if (KIND_EXTENSION.equals(item.kind)) {
             File dst = new File(pending, item.id + ".rvx");
-            download(item, dst, false, item.url);
+            download(item, dst, false, item.url, listener);
         } else {
             File dst = new File(pending, item.id + "." + item.kind + ".zip");
             boolean ok = false;
@@ -417,7 +429,7 @@ public final class VpodAndroidBridge {
             if (item.mediaUrl != null && !item.mediaUrl.isEmpty()) urls.add(item.mediaUrl);
             for (String url : urls) {
                 try {
-                    download(item, dst, true, url);
+                    download(item, dst, true, url, listener);
                     ok = true;
                     break;
                 } catch (Exception e) {
@@ -428,12 +440,30 @@ public final class VpodAndroidBridge {
         }
     }
 
-    /** Download to dst through a .part file and verify size and checksum. */
-    private static void download(CatalogItem item, File dst, boolean zip, String url) throws IOException {
+    /** Live install progress (docs/INSTALL-PROGRESS.md): the same fields the
+     * desktop hosts read from the progress file. */
+    public interface ProgressListener {
+        void onProgress(String phase, int percent, long bytesDone,
+                        long bytesTotal, int etaSeconds);
+    }
+
+    /** Download to dst through a .part file and verify size and checksum.
+     * With a listener, every read reports the shared record's fields
+     * (docs/INSTALL-PROGRESS.md); the DOWNLOADING slice is byte-proportional
+     * inside 5..55, as on the desktop tools. */
+    private static void download(CatalogItem item, File dst, boolean zip, String url,
+                                 ProgressListener listener) throws IOException {
+        VpodInstallProgress.Tracker tracker = listener == null ? null
+                : new VpodInstallProgress.Tracker((phase, percent, bytesDone, bytesTotal, eta) ->
+                        listener.onProgress(phase, percent, bytesDone, bytesTotal, eta));
         File part = new File(dst.getParentFile(), dst.getName() + ".part");
         part.delete();
         HttpURLConnection conn = open(url);
         try {
+            if (tracker != null) {
+                long total = conn.getContentLength();
+                tracker.begin(total);
+            }
             try (InputStream in = conn.getInputStream();
                  FileOutputStream out = new FileOutputStream(part)) {
                 byte[] buf = new byte[32768];
@@ -442,6 +472,7 @@ public final class VpodAndroidBridge {
                 while ((n = in.read(buf)) != -1) {
                     out.write(buf, 0, n);
                     total += n;
+                    if (tracker != null) tracker.chunk(n);
                     // A Git LFS pointer is tiny; only zips can be pointers.
                     if (!zip && item.size > 0 && total > item.size + 1024) {
                         throw new IOException("Package is larger than the catalog says");
@@ -451,6 +482,7 @@ public final class VpodAndroidBridge {
         } finally {
             conn.disconnect();
         }
+        if (tracker != null) tracker.mark("VERIFYING", 55);
         try {
             if (zip) {
                 byte[] head = new byte[64];
@@ -472,6 +504,7 @@ public final class VpodAndroidBridge {
             }
             if (dst.exists()) dst.delete();
             if (!part.renameTo(dst)) throw new IOException("Cannot write " + dst);
+            if (tracker != null) tracker.mark("STAGED", 75);
         } finally {
             part.delete();
         }
